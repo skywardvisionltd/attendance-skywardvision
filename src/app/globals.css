@@ -1,0 +1,167 @@
+@import "tailwindcss";
+
+@theme {
+  /* Brand palette — white / navy / cyan / ink, per the Skyward Vision design system. */
+  --color-surface: #ffffff;
+  --color-navy: #101727;
+  --color-cyan: #0196c8;
+  --color-ink: #333333;
+
+  /*
+   * Neutrals derived from the brand colours — no unrelated hues.
+   * `cyan-deep` and `ink-faint` sit where the brand colours would have failed WCAG 2.2 AA as text:
+   * white on `cyan` measures 3.39:1 and `ink-faint` on white 3.03:1, both under the 4.5:1 floor for
+   * small type. `cyan` itself stays the accent for graphics, rings and indicators, where it is not
+   * carrying text. Measured by `scripts/_qa_accessibility.mts`, not assumed.
+   */
+  --color-canvas: #f6f8fb;
+  --color-line: #e4e8ef;
+  --color-line-soft: #eef1f6;
+  --color-navy-soft: #1c2536;
+  --color-navy-hover: #232e42;
+  --color-cyan-deep: #016d90;
+  --color-cyan-press: #015d7c;
+  --color-cyan-tint: #e8f5fa;
+  --color-ink-soft: #5f6b7d;
+  --color-ink-faint: #646e7f;
+
+  /* Functional status hues, kept desaturated so they read as corporate signals. */
+  --color-positive: #1a7a52;
+  --color-positive-tint: #e9f5ef;
+  --color-caution: #8a6414;
+  --color-caution-tint: #f8f1e2;
+  --color-negative: #a83a32;
+  --color-negative-tint: #fbeceb;
+
+  --color-background: var(--color-surface);
+  --color-foreground: var(--color-navy);
+  --color-muted: var(--color-ink);
+  --color-accent: var(--color-cyan);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+
+  --shadow-card: 0 1px 2px rgb(16 23 39 / 0.05), 0 1px 3px rgb(16 23 39 / 0.04);
+  --shadow-raised: 0 4px 16px rgb(16 23 39 / 0.10);
+  --shadow-overlay: 0 12px 32px rgb(16 23 39 / 0.18);
+}
+
+html {
+  background: var(--color-canvas);
+  color: var(--color-navy);
+}
+
+body {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Clock readouts and figure columns stay aligned instead of jittering. */
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * The sidebar rail still scrolls when the viewport is short, but a visible scrollbar inside a
+ * 17rem navy panel reads as a defect rather than an affordance.
+ */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+ * The desktop rail and the content offset it reserves are driven by html[data-rail], which the
+ * boot script in the root layout sets from localStorage before first paint. Keeping the geometry
+ * here instead of in a conditional utility means the saved width is correct on load, not only
+ * after React has hydrated.
+ */
+@media (min-width: 64rem) {
+  [data-sidebar-rail] {
+    width: 17rem;
+  }
+
+  [data-sidebar-content] {
+    padding-left: 17rem;
+  }
+
+  html[data-rail="collapsed"] [data-sidebar-rail] {
+    width: 4.5rem;
+  }
+
+  html[data-rail="collapsed"] [data-sidebar-content] {
+    padding-left: 4.5rem;
+  }
+}
+
+/* The native date/time controls need the Inter stack, not the browser default. */
+input[type="date"],
+input[type="time"] {
+  font-family: inherit;
+}
+
+::selection {
+  background: var(--color-cyan);
+  color: #ffffff;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--color-cyan);
+  outline-offset: 2px;
+}
+
+/* Browsers drop background fills when printing to save ink; the card's navy band must stay. */
+[data-print-card] {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/*
+ * Printing. The QR card, the date-wise attendance sheet and the report tables all print from
+ * inside the dashboard shell, so the sidebar, header and any on-screen controls disappear and
+ * only the content is laid out on paper.
+ */
+@media print {
+  [data-app-chrome],
+  .no-print {
+    display: none !important;
+  }
+
+  [data-print-body] {
+    padding-left: 0 !important;
+    min-height: 0 !important;
+  }
+
+  html,
+  body {
+    display: block;
+    min-height: 0;
+    background: #ffffff;
+    color: #101727;
+  }
+
+  [data-print-area] {
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  @page {
+    margin: 14mm;
+  }
+}

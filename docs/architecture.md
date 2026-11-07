@@ -1,0 +1,189 @@
+# Architecture
+
+Skyward Vision Attendance Tracker is a single-admin internal tool built on Next.js 16 App Router
+with React Server Components, Drizzle ORM and one Neon PostgreSQL branch. There is no client-side
+data layer: every number on screen is produced by a server query against Neon at request time.
+
+## Request path
+
+```
+browser
+  → middleware-free App Router (src/app)
+  → segment layout (dashboard/layout.tsx → AuthenticatedShell → requireAdmin)
+  → page (server component, `export const instant = false`)
+  → <Suspense> boundary with the data component inside it
+  → src/server/queries/*  (read)   |   src/server/actions/*  (write)
+  → src/db/client.ts (neon-http + drizzle)
+  → Neon Postgres
+```
+
+A public share page takes the same shape with the auth step replaced by token resolution:
+
+```
+visitor → /p/[token] · /p/[token]/attendance · /directory/[token]
+  → PublicShell (instant = false, `await connection()`, robots: noindex)
+  → src/lib/share-secret.ts   shape-check the address before touching the database
+  → src/server/share-links.ts hash the token, find the live share_tokens row
+  → src/server/profiles.ts · directory.ts
+      unavailable → one "This link no longer opens" panel, status 200
+      password set + no grant cookie → ShareGateForm
+      granted → src/server/public-profile.ts → the approved-field DTO → the page
+```
+
+Writes go through Server Actions only. A successful action either `redirect()`s to the same route
+with a flag (`?saved=1`, `?created=1`) that the page turns into a flash message, or returns a typed
+`FormState` so the form can render field errors inline. There is no optimistic write and no
+component-state storage: if the database did not accept it, the UI does not claim it did.
+
+## Layers
+
+| Layer | Location | Rule |
+| --- | --- | --- |
+| Routes | `src/app/**/page.tsx` | Server components. Thin: parse params, compose components. |
+| Public routes | `src/app/p/[token]`, `src/app/directory/[token]` | No auth, no `employees` reads, `noindex`. Everything they show comes from the approved-field DTO. |
+| Layout shell | `src/app/dashboard/layout.tsx` | Session check + `DashboardShell` (sidebar, topbar, clock). |
+| Feature components | `src/components/<feature>/` | One folder per feature domain. |
+| Primitives | `src/components/ui/` | Presentational only, no queries, no feature knowledge. |
+| Reads | `src/server/queries/` | Pure data access + aggregation. `server-only`. |
+| Writes | `src/server/actions/` | `"use server"`, `requireAdmin()` first (or no auth at all, for `unlockShareAction`), Zod parse, then Drizzle. |
+| Domain services | `src/server/{profiles,directory,attendance,qr,account,share-tokens,share-links}.ts` | The rules that are not data access or HTTP: visibility, publication state, credential life, sealing. |
+| Public projection | `src/server/public-profile.ts` | The only module allowed to turn profile rows into what a visitor may see. |
+| Printed artefacts | `src/server/exports/` | pdfkit / svg-to-pdfkit / exceljs. Server-side only; a document is assembled from the same queries the screen uses. |
+| Validation | `src/server/validation.ts` | Single Zod schema per form; `fieldErrors()` maps issues to inputs. |
+| Domain helpers | `src/lib/` | Time, session, auth, password, search params, throttling, token sealing. |
+| Data | `src/db/` | `schema.ts` (source of truth) and `client.ts` (lazy connection). |
+
+## Authentication and authorization
+
+- One admin account model. Employees never have logins; they are records with a QR credential.
+- Passwords are scrypt hashes (`src/lib/password.ts`); the bootstrap path is
+  `npm run admin:create`, never a UI signup and never seeded credentials.
+- Sessions are an HMAC-SHA256-sealed, httpOnly, SameSite=Lax cookie (`src/lib/session.ts`) carrying
+  `{ adminId, expiresAt, ver }` with a 30-day life. The seal is compared with `timingSafeEqual`, and
+  `readSession()` awaits `connection()` so an expired seal can never be prerendered. `ver` is
+  `admins.session_version`: changing the password bumps it and every cookie already issued stops
+  matching, without needing a server-side session store.
+- `requireAdmin()` redirects to `/login`. It runs in the dashboard layout **and** in every segment
+  that reads data, because App Router renders a page segment concurrently with its layout: a layout
+  check alone lets the segment's SQL run and stream before the redirect lands. Server Actions call
+  it as the first statement.
+- Login attempts are throttled per `ip|email` in memory (`src/lib/login-throttle.ts`) and the
+  failure message is deliberately indistinguishable between unknown email and wrong password.
+
+## Rendering model
+
+Cache Components are enabled. Consequences the code relies on:
+
+- Anything uncached (`cookies()`, DB reads, `new Date()`) sits inside a `<Suspense>` boundary so the
+  route shell can still prerender; `export const instant = false` marks auth-gated segments as
+  never-instant.
+- Request time is obtained once via `requestTime()` and passed down as an ISO string, so a page has
+  a single "now" instead of one per component.
+- Filter, sort and pagination state lives entirely in the URL (`src/lib/search-params.ts`). Links
+  are plain `<a>` navigations built by `hrefWith()`, which is why every control survives a refresh
+  and no client store is needed.
+
+## Performance
+
+Where the time actually goes was measured on a production build (§7 of
+[`deployment.md`](deployment.md)): `/api/health` — one settings read and nothing else — answers in
+about 265 ms from this machine, and every page sits a small multiple of that above it. Rendering is
+not the cost; the round trip to Neon is. A host in the branch's region should move the pages toward
+that floor, which is why nothing here chases a render-time micro-optimisation.
+
+What the code does about it:
+
+- **One round trip per read.** A screen issues one query (the history screen runs its page and its
+  counts concurrently with `Promise.all`), and there is no `use cache` anywhere: every number on
+  screen is a live read, which is the trade the data-honesty rule asks for.
+- **One statement per write.** The HTTP driver cannot span statements in a transaction, so a change
+  and its audit row are written by one CTE. That removes a round trip *and* makes a half-recorded
+  write impossible.
+- **Every list is bounded.** 25 events per history page, paged rosters and directory lists, the
+  activity CSV capped at `AUDIT_EXPORT_CAP` (5000 rows, with `capped: true` recorded in the audit row
+  about the download), and the photograph fetch length-capped before a single byte is parsed.
+- **Indexes match the screen's shape.** `(category, created_at)` and `(admin_id, created_at)` for the
+  history filters, a partial `(outcome, created_at) WHERE outcome <> 'success'` because only the
+  non-success rows are ever listed alone, `(created_at)` for the unfiltered default page, plus the
+  session, credential and share-link indexes in `database-schema.md`.
+
+Verified with `EXPLAIN (ANALYZE, BUFFERS)` against the live branch rather than assumed. The default
+history page (no filter, newest 25) does a backward index scan on `audit_entries_created_idx`,
+touches 10 shared blocks, reads 0 from disk and executes in 0.067 ms; the same page filtered to
+`category = 'public_profile'` scans `audit_entries_category_created_idx`, 7 blocks, 0.06 ms. Neither
+sorts the table — the index supplies the order — and in both plans the `LEFT JOIN admins` disappeared
+into Postgres's foreign-key join removal. At 1 266 audit rows these numbers say nothing about scale;
+they say the access path is the one intended.
+
+What has not been done, deliberately: no query cache, no read replica, no CDN, no load test, and no
+`SELECT *` widened to cover a screen that needs eight columns.
+
+## Time
+
+All instants are stored as `timestamptz` in UTC. `company_settings.timezone` (default
+`Asia/Karachi`) is a *presentation* setting only; changing it never rewrites a stored event.
+`src/lib/time.ts` owns the conversions: `rangeBounds()` turns a company-local date window into UTC
+bounds, `companyDayOf()` groups events into company calendar days, and the formatters render wall
+clocks. Date-only values (`employees.hire_date`) use `mode: "string"` so a calendar date is not
+shifted through the server timezone.
+
+## Design system
+
+Tokens are declared once in `src/app/globals.css` as CSS variables and exposed as Tailwind utilities
+(`bg-surface`, `text-navy`, `text-cyan-deep`, `border-line`, `divide-line-soft`, …). The palette is
+white `#FFFFFF`, navy `#101727`, cyan `#0196C8`, dark grey `#333333` in roughly 50/20/20/10, with
+derived tints for state (positive/caution/negative) and Inter + Lucide throughout. Components use
+the tokens; one-off hex values are not permitted.
+
+## Two kinds of bearer secret
+
+The portal hands out two unguessable strings and keeps neither in the clear.
+
+| | attendance QR credential | public share link |
+| --- | --- | --- |
+| Generator | `src/lib/qr-secret.ts` | `src/lib/share-secret.ts` |
+| Entropy | 192 bits, 24 bytes | 256 bits, 32 bytes |
+| Stored as | `token_hash` + AES-256-GCM (`token_ciphertext/iv/tag`) | the same shape |
+| Key | `QR_CREDENTIAL_KEY` | `SHARE_TOKEN_KEY` |
+| Opens | the check-in flow on `/dashboard/scanner` | `/p/[token]`, `/directory/[token]` |
+| Lifetime | one live row per employee (partial unique index), rotation revokes the old | revoked or regenerated, then permanently dead |
+
+Different keys, different tables, different code paths: a profile link never authenticates a scan
+and a scanned credential never resolves a page. The plaintext exists in exactly two places — inside
+the sealed columns, and in the HTML of the admin's own screen so it can be copied — never in a
+query string the server logs, an export, an audit row, or a console line in any harness.
+
+A share link is a bearer token, so the shape is checked before the database is touched
+(`isShareToken`), and the row is looked up by hash — a leaked `share_tokens` table still would not
+hand anyone a usable link. An optional password in front of a link sets the `sv_share` grant cookie
+(`src/lib/share-access.ts`, 8 hours, HMAC-sealed, carrying the token row id plus a fingerprint of
+the gate, so changing or removing a password retires older cookies). Attempts are throttled per
+link, not per IP, so one visitor guessing a password cannot lock the office out.
+
+## Printed artefacts
+
+Cards, profile documents and the public attendance PDF are assembled server-side in
+`src/server/exports/` with pdfkit + svg-to-pdfkit; reports also go out as CSV and XLSX through
+exceljs. Nothing in a PDF is fetched or rendered by the browser, so a card is the same file whatever
+prints it. Two rules keep the artefacts honest:
+
+- **Scope is structural.** A document built for `scope=public` is assembled from the same
+  `PublicProfileView` the public page uses, not from a filtered copy of the internal record — a
+  private column cannot slip into a handed-out PDF.
+- **A download is an authorisation.** Each export route re-resolves the viewer (admin session, or a
+  live token plus its gate) before writing a byte. `/p/[token]/attendance/export` on a closed or
+  gated link returns the gate, not a file.
+
+## Deliberate limits
+
+- A profile must be published before its public documents are offered: an unpublished profile
+  answers those requests with 409 rather than a file.
+- A closed share link answers status 200 with the "This link no longer opens" panel, deliberately —
+  a 404 would confirm which addresses once existed, and under Cache Components a streamed not-found
+  render leaves a visitor without JavaScript staring at a blank page.
+- The audit trail is written and verified by the suites but has no admin screen; read it with
+  `npm run db:studio`.
+- Photographs are an https URL an admin pastes (`employees.photo_url`), fetched for PDFs through the
+  SSRF-guarded `exports/photo.ts`. There is no upload path — that needs object storage.
+- Attendance is only ever recorded through the explicit check-in / check-out flow on the scanner (or
+  a typed correction). Reading a QR image on screen records nothing.

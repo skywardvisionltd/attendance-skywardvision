@@ -1,0 +1,60 @@
+const FAILURE_WINDOW_MS = 15 * 60_000;
+const MAX_FAILURES = 5;
+const BLOCK_MS = 5 * 60_000;
+const PRUNE_AT = 500;
+
+type Attempts = {
+  failures: number;
+  firstFailureAt: number;
+  blockedUntil: number;
+};
+
+/**
+ * Per-process, in-memory: enough to blunt a scripted password guess against one admin
+ * account on this deployment, and it deliberately holds no credentials. A second app
+ * instance would keep its own counters, which is why the account itself stays the target.
+ */
+const attempts = new Map<string, Attempts>();
+
+function prune(now: number) {
+  if (attempts.size < PRUNE_AT) return;
+  for (const [key, entry] of attempts) {
+    if (now - entry.firstFailureAt > FAILURE_WINDOW_MS) attempts.delete(key);
+  }
+}
+
+/** Milliseconds left before this key may try again; `0` means it is not blocked. */
+export function retryAfterMs(key: string, now = Date.now()): number {
+  const entry = attempts.get(key);
+  if (!entry) return 0;
+  if (entry.blockedUntil > now) return entry.blockedUntil - now;
+  if (now - entry.firstFailureAt > FAILURE_WINDOW_MS) {
+    attempts.delete(key);
+    return 0;
+  }
+  return 0;
+}
+
+export function recordFailedAttempt(key: string, now = Date.now()): void {
+  prune(now);
+
+  const previous = attempts.get(key);
+  const carried = previous && now - previous.firstFailureAt <= FAILURE_WINDOW_MS ? previous : null;
+  const failures = (carried?.failures ?? 0) + 1;
+
+  attempts.set(key, {
+    failures,
+    firstFailureAt: carried?.firstFailureAt ?? now,
+    blockedUntil: failures >= MAX_FAILURES ? now + BLOCK_MS : 0,
+  });
+}
+
+export function clearAttempts(key: string): void {
+  attempts.delete(key);
+}
+
+/** Coarse on purpose — a precise countdown would only help whoever is probing. */
+export function formatRetryAfter(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  return minutes === 1 ? "about a minute" : `about ${minutes} minutes`;
+}

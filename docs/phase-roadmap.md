@@ -1,0 +1,186 @@
+# Phase roadmap
+
+One phase per implementation prompt, then stop. Nothing here is "done" until its data flow has been
+exercised end to end against the real Neon branch.
+
+## Phase 1 — Foundation · done
+
+Scaffold, design tokens, Drizzle schema and the first migration applied to Neon.
+
+- Next.js 16 + TypeScript + Tailwind v4 wired to the branch created by `neon init`.
+- `src/db/schema.ts` with `admins`, `company_settings`, `employees`, `qr_credentials`,
+  `attendance_events` (`0000_hot_alex_wilder.sql`), verified live and empty.
+- `src/lib/password.ts` (scrypt), `src/lib/session.ts` (HMAC httpOnly cookie), `src/lib/auth.ts`.
+- Login page + `npm run admin:create`, `/dashboard/*` protected, `/` bounce.
+- `PROJECT_PLAN.md`, `AGENTS.md`.
+
+## Phase 2 — Admin surface · done
+
+Everything an admin can see and change, on real queries, with no placeholder data.
+
+- **Schema** `0001_next_mauler.sql`: `departments` table, attendance-preference columns on
+  `company_settings`, `employees.department_id` FK + index, backfill of department names from the
+  legacy free-text column. Additive only — nothing dropped or renamed.
+- **Brand**: the supplied `SKYWARD_LOGO.svg` / `SKYWARD_LOGO_ICON.svg` served through
+  `components/brand/brand.tsx` and `app/icon.svg`; no generated or redrawn logo.
+- **Shell**: grouped sidebar (MAIN / MANAGEMENT), collapse toggle, mobile drawer, sticky topbar with
+  the company clock, admin footer with a working sign-out.
+- **UI kit**: `components/ui/` — button, card, badge, table, field, dialog, menu, pagination, stat,
+  states, filter controls, avatar, page.
+- **Overview**: greeting, six database-backed stats, attendance and roster sections, real empty
+  states, quick actions that all navigate somewhere.
+- **Employees**: list with search / status / department filters / sorting / pagination, mobile cards,
+  add + edit forms (Zod, unique-code check, normalised email), detail page with identity header,
+  live "today" status from `attendance_events`, history, and activate/deactivate behind a confirm
+  dialog. No destructive delete.
+- **Departments**: create, search, rename, activate/deactivate, live employee counts that link
+  through to the filtered roster.
+- **Attendance** and **Reports**: date-range presets + custom window, employee / department / status
+  filters, totals, session table on desktop and cards on mobile, daily and departmental rollups.
+- **Settings**: company name, IANA timezone, standard check-in/out, late grace, working days — one
+  submit that upserts the singleton row and only reports success after the write.
+- **Auth hardening**: per-`ip|email` login throttle, indistinguishable credential errors, session
+  expiry, and `requireAdmin()` inside every data-reading segment (the layout check alone raced the
+  segment and streamed rows to signed-out clients).
+- **Docs**: `README.md` rewritten plus `docs/architecture.md`, `docs/database-schema.md`,
+  `docs/folder-structure.md`, `docs/phase-roadmap.md`.
+
+Deliberately **not** in Phase 2: the QR scanner, any flow that writes `attendance_events`, exports,
+public profiles, audit log.
+
+## Phase 3 — QR and real attendance · done
+
+Attendance stopped being a read-only projection and became something the portal records.
+
+- **Schema** `0002_phase3_credentials.sql` + `0003_phase3_qr_secrets.sql`: `attendance_sessions`
+  (one employee per company work date, unique on `(employee_id, work_date)`) and `audit_entries`;
+  `session_id`, `admin_id`, `corrects_event_id`, `reason` on `attendance_events`; `admins.username`
+  and `session_version`; the plaintext `qr_credentials.token` dropped and replaced by a hash plus
+  an AES-256-GCM sealed copy, with a partial unique index guaranteeing one live credential per
+  employee. Historical events were backfilled into sessions in the same migration, so nobody's
+  recorded history moved.
+- **Credentials**: `src/lib/qr-secret.ts` (256-bit tokens, hashed for lookup, sealed under
+  `QR_CREDENTIAL_KEY` so the same QR can be redrawn), `scripts/ensure-qr-key.ts` / `npm run qr:key`,
+  QR payload `skyward-attendance:v1:<token>` rendered as a real QR (`src/lib/qr-art.ts`) and served
+  from `/api/employees/[id]/qr`. Rotate and revoke from the employee record, each writing an audit
+  row.
+- **Scanner**: `/dashboard/scanner` — camera decode with `jsqr`, plus a manual search
+  (`/api/employees/search`) for the kiosk-without-a-camera case. Check-in and check-out are explicit
+  button presses; a scan alone records nothing. Rejection messages distinguish an unknown code, a
+  revoked credential, and a person already checked in.
+- **Sessions**: the check-in flow writes one `attendance_sessions` row and the events behind it;
+  `late` is judged at check-in against the settings of that moment. Corrections never mutate history
+  — they append a superseding event with `corrects_event_id` and a reason, and stamp the session.
+- **Attendance pages** now read sessions: day view, per-employee history, exceptions, and the
+  overview's live figures all come from that table.
+- **Exports**: CSV, XLSX and PDF of the reports dataset and of one employee's window
+  (`src/server/exports/`, `src/app/dashboard/reports/export`, `.../attendance/employees/[id]/export`).
+- **Auth**: sign-in by email with a `session_version` in the seal, so changing the password signs
+  every device out; admin account screen at `/dashboard/settings/account`.
+- **Verified against Neon**: `scripts/_test_qr.mts`, `_test_attendance.mts`, `_test_exports.mts`,
+  `_test_daily.mts`, `_test_employee_history.mts`, `_test_reports.mts`, `_test_account.mts`,
+  `_test_departments_settings.mts`.
+
+## Phase 4 — Sharing, cards, public directory · done
+
+The unlisted, admin-approved public surface, plus the printed artefacts.
+
+- **Schema** `0004_young_blue_blade.sql`: `share_tokens`, `employee_public_profiles`,
+  `directory_settings` with the `share_kind` and `public_profile_status` enums.
+  `0005_square_the_professor.sql` then dropped the four first-pass sharing columns
+  (`company_settings.public_directory_*`, `employees.public_profile_*`) that nothing had ever read
+  — sharing state now lives only in the tables designed for it.
+- **Share secrets**: `src/lib/share-secret.ts` mirrors the credential design (256-bit token, hash
+  for lookup, sealed copy under `SHARE_TOKEN_KEY` so an admin can re-copy an existing link);
+  `scripts/ensure-share-key.ts` / `npm run share:key`. A profile token and an attendance QR are two
+  different systems with two different keys — neither page consults the other.
+- **Server layer**: `src/server/profiles.ts` (profile rows, per-field visibility map, publish /
+  unpublish / revoke / regenerate, every action audited), `src/server/directory.ts` (the singleton
+  switch, its link and password), `src/server/public-profile.ts` (the approved-fields DTO a public
+  page is allowed to render), `src/server/share-links.ts` (resolve a token, verify a gate password),
+  `src/lib/share-access.ts` (the `sv_share` grant cookie, 8 hours, HMAC-sealed, per-link throttle).
+- **Public pages**: `/p/[token]` profile, `/p/[token]/attendance` the approved aggregate summary
+  (days present, hours worked, periods — no timestamps, no day-by-day log), and
+  `/directory/[token]` with search, department filters and cards that link through to profiles.
+  Every one of them carries the "Admin dashboard" button in the header, is `noindex`, and answers a
+  dead address with one indistinguishable "This link no longer opens" panel at status 200 — under
+  Cache Components a streamed not-found shell left a visitor without JavaScript staring at a blank
+  page.
+- **Admin screens**: `/dashboard/public-profiles` (roster-wide publish / revoke / listing controls)
+  and `/dashboard/directory` (the switch, the link, its password, a live preview of what a visitor
+  would see), plus the Public Profile section on the employee record: text form, visibility form,
+  password, share panel with copy, publish / unpublish / revoke behind confirm sheets.
+- **Cards and documents**: `/dashboard/employees/[id]/card` and `card-export` (CR80 54×85.6 mm,
+  real PDF geometry, QR either the attendance credential or — when the admin ticks it — the profile
+  link), `profile-export?scope=internal|public` and `/p/[token]/attendance/export` — pdfkit +
+  svg-to-pdfkit in `src/server/exports/{card,profile-document,document,photo,builders}.ts`. The
+  public scope builds only from the approved-fields DTO, so an internal email or employee code
+  cannot reach a public document by accident.
+- **Audit trail**: `profile.*`, `directory.*`, `account.*`, `qr.*` and `attendance.*` rows —
+  including `profile.hidden_on_deactivation`, so deactivating an employee also closes their public
+  page. No token, hash, ciphertext or biography in any of them.
+- **Verified against Neon**: `scripts/_qa_public_pages.mts` (HTTP: visibility matrix, gates,
+  revocation, robots, header), `scripts/_qa_admin_screens.mts` (the admin HTML),
+  `scripts/_qa_phase4_docs.mts` (assertions on the uncompressed text and geometry of the four
+  PDFs), `scripts/_qa_viewports.mts` (headless Chrome at the eight widths the brief names, overflow
+  measured, screenshots in `.qa/render`) and `scripts/_qa_click_through.mts` (checks driven through
+  the real DOM over CDP: typed text, ticked boxes, confirm sheets, the badge, then what Neon and the
+  audit trail recorded).
+
+Gaps Phase 4 leaves, stated plainly: photo uploads still go through `employees.photo_url` as an https
+link rather than object storage, and a closed share link answers 200 instead of 404 by design. The
+third gap it names — no admin page over `audit_entries` — was closed in the phase close-out below.
+
+## Phase 4 close — security, privacy, the audit screen, production readiness · done
+
+The completion module: the trail became a screen, the assumptions became measurements, and the
+deployment became a procedure.
+
+- **Audit trail**: `audit_entries` gained `entity_type`, `entity_id`, `ip` and a `text` search
+  surface; every administrative write in `src/server/actions/*` and `src/server/*` now records one
+  row through the single writer `recordAudit()`, in one CTE with the business write it describes
+  because the Neon HTTP driver cannot span statements in a transaction.
+- **The screen**: `/dashboard/audit-logs` — outcome stats, six filters, the six-column table with
+  mobile cards beneath `sm`, 25 events a page, a detail page per event with its sanitised metadata,
+  and a CSV export of exactly the filtered view (capped at 5000 rows) that writes an audit row about
+  itself. `npm run db:studio` is no longer the only way to read the trail.
+- **Authorisation**: the last gap in the surface was the employee attendance-history segment, whose
+  data read sat outside the page's own `requireAdmin()`; every sensitive operation now checks in the
+  code that touches the data, not in a layout that a `<Suspense>` child can outrun.
+- **Tokens and gates**: share links and QR credentials are 256-bit, hashed for lookup and sealed
+  with AES-256-GCM under two different keys; a gate passphrase change invalidates the grant cookies
+  that were minted under the old one, because the reference inside the seal carries the hash tail.
+- **Headers and operational logging**: the header set ships from `next.config.ts` and is asserted
+  against the running server by `_qa_security_probes.mts`; `src/server/log.ts` writes one JSON line
+  per operational event with credential-shaped keys dropped before serialisation, and it is the only
+  logging surface — no external monitoring provider is configured.
+- **Measured, not claimed**: `scripts/_qa_viewports.mts` walks 16 screens plus the gate and the dead
+  link at 360/375/390/430/768/1024/1280/1440; the new `scripts/_qa_accessibility.mts` audits the
+  same screens for WCAG 2.2 AA in the browser (contrast from computed colours resolved through a
+  canvas, names, targets, focus, Tab walks); `scripts/_qa_db_integrity.mts` answers 19 integrity
+  questions in SQL against the live branch. `scripts/_qa_regression.mts` runs the thirteen
+  non-browser suites in order — 305 assertions, 0 failures on the last pass — and
+  `scripts/_measure_cold.mts` took the cold/warm numbers in `docs/deployment.md` §7 from a production
+  build, where the same probe suite re-ran at 159 passes and 1 skip.
+- **What that testing changed in the design**: white text on the brand cyan measures 3.39:1 and the
+  old `ink-faint` 3.03:1, both under the AA floor, so filled buttons, quiet helper copy and link
+  text moved to darker tokens (`cyan-deep`, `cyan-press`, `ink-faint`) while cyan keeps its role as
+  the accent for graphics and indicators. `docs/security-guidelines.md`, `docs/audit-logging.md`,
+  `docs/deployment.md` and `docs/testing-checklist.md` are the written record.
+
+Gaps this close-out leaves, stated plainly: no object storage for photographs, one admin role with no
+per-person permissions, no 2FA, a login throttle that lives in one process, no automatic audit
+retention, and a deployment that is prepared rather than performed. Each is written up where it
+belongs rather than glossed over.
+
+## Phase 5 — if it ever happens
+
+Object storage for photographs instead of pasted https links, deployment *performed* rather than
+prepared (`APP_URL` behind a real domain, a backup cadence someone runs, log retention), and anything
+the business asks for beyond attendance. Nothing in the current app blocks on it.
+
+## Out of scope for all phases
+
+Leave, payroll, loans, expenses, recruitment, performance, any HRMS expansion. Email, OTP,
+verification and magic-link flows. Employee login accounts of any kind. Bolt Cloud, Supabase,
+Firebase and self-managed Postgres.
