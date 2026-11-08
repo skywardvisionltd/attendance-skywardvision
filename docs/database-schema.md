@@ -198,16 +198,30 @@ field can reach a public page by accident.
 | --- | --- | --- |
 | `id` | uuid PK | |
 | `employee_id` | uuid → `employees.id` NOT NULL | unique index, `ON DELETE CASCADE` |
-| `biography` | text | |
-| `skills` | text[] NOT NULL | default `{}` |
-| `links` | jsonb NOT NULL | `[{label,url}]`, url-validated; default `[]` |
-| `visibility` | jsonb NOT NULL | the per-field approval map the admin sets (`displayName`, `photograph`, `designation`, `department`, `biography`, `skills`, `links`, `attendance`); default `{}` |
+| `biography`, `skills`, `links` | text / text[] / jsonb | Legacy free-text columns. No longer read or written by the app; left in place so removing the feature did not rewrite existing rows. |
+| `visibility` | jsonb NOT NULL | the per-field approval map the admin sets (`displayName`, `photograph`, `employeeCode`, `designation`, `department`, `email`, `phone`, `attendance`); default `{}` |
 | `status` | `public_profile_status` (`draft`\|`published`\|`revoked`) NOT NULL | default `draft`; `draft` covers both never-published and deliberately unpublished |
 | `directory_listing` | boolean NOT NULL | default false; opt in per employee |
 | `card_profile_qr` | boolean NOT NULL | default false; when on, the printed card's QR opens the profile instead of the attendance credential |
 | `active_token_id` | uuid → `share_tokens.id` | `ON DELETE SET NULL`; the only thing that decides whether a link resolves |
 | `password_hash` | text | optional gate on the profile, scrypt |
 | `created_at` / `updated_at` / `published_at` / `unpublished_at` / `revoked_at` | timestamptz | |
+
+## `employee_slugs`
+
+The readable `/employee/<slug>` address for each person. One active row per employee
+(`employee_slugs_one_active_per_employee`), plus retired rows kept forever so a URL that was already
+shared forwards to the current address instead of breaking or being handed to someone else.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `slug` | text PK | URL-friendly name, unique across active and retired rows |
+| `employee_id` | uuid → `employees.id` NOT NULL | `ON DELETE CASCADE`; indexed |
+| `created_at` | timestamptz NOT NULL | |
+| `retired_at` | timestamptz | null while this is the address the employee answers to |
+
+The slug is not a secret: it grants nothing beyond the published public projection. A password-gated
+profile is not served at a slug at all; its gate is bound to the private share token.
 
 ## `directory_settings`
 
@@ -237,8 +251,9 @@ Disabling stops every visitor immediately even while the share token is still va
 | `0004_young_blue_blade.sql` | Phase 4: creates `share_tokens`, `employee_public_profiles` and `directory_settings` with the `share_kind` and `public_profile_status` enums. Purely additive. |
 | `0005_square_the_professor.sql` | Phase 4: drops the first-pass sharing columns that the Phase 1 and 2 schema guessed at — `company_settings.public_directory_enabled`, `company_settings.public_directory_token`, `employees.public_profile_token`, `employees.public_profile_enabled` — and their indexes. Nothing else lived in them: no profile was published before `0004` existed, so no link was ever handed out from those columns. |
 | `0006_phase5_audit_history.sql` | Phase 4 close: adds the `audit_event_category` and `audit_event_outcome` enums and the `category` / `outcome` columns to `audit_entries`, backfills them from the `action` prefix each module already used (`success` is the honest backfill — nothing was recorded before unless the change happened), then tightens both to `NOT NULL` with defaults, and adds the three indexes the history screen needs. Additive; no row dropped, no column renamed. |
+| `0007_cold_galactus.sql` | Improvement pass: creates `employee_slugs` with a partial unique index for one active slug per employee, backfills a unique name-based slug for every existing employee, writes the new visibility keys (`employeeCode`, `email`, `phone`) without overwriting an admin's existing choices, publishes and lists active employees, and enables the directory. Additive and guarded (`IF NOT EXISTS` / `ON CONFLICT`); no employee, attendance or profile row was deleted. |
 
-All seven were applied to the live Neon branch with `npm run db:migrate`, each one read before it was
+All eight were applied to the live Neon branch with `npm run db:migrate`, each one read before it was
 run. No table has been dropped, no column renamed, and no employee or attendance row was deleted; the
 only destructive-looking statements are the two column drops in `0005`, which held data the app had
 never read. `npm run db:generate` currently produces no pending diff, and

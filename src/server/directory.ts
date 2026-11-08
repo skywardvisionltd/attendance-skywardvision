@@ -1,15 +1,16 @@
 import "server-only";
-import { and, asc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import {
   departments,
   directorySettings,
   employeePublicProfiles,
+  employeeSlugs,
   employees,
 } from "@/db/schema";
 import { containsPattern } from "@/lib/like";
 import { hashPassword } from "@/lib/password";
-import { directoryUrl, profilePath, publicBaseUrl } from "@/lib/public-url";
+import { directoryUrl, employeePath, publicBaseUrl } from "@/lib/public-url";
 import { hasShareAccess, shareEpoch, shareRef } from "@/lib/share-access";
 import {
   createShareToken,
@@ -17,7 +18,6 @@ import {
   revealShareToken,
   revealShareTokens,
   retireShareToken,
-  type RevealedShareToken,
 } from "@/server/share-tokens";
 import { recordAudit } from "@/server/audit";
 import { publicProfileColumns, toPublicProfileView, type PublicProfileView } from "@/server/public-profile";
@@ -101,13 +101,38 @@ export async function getDirectoryAdminView(): Promise<DirectoryAdminView> {
   };
 }
 
-/** Published, listed, and still an active employee — the only rows a visitor can ever see. */
+/**
+ * Published, listed, still an active employee, and not behind a password. The last condition is
+ * deliberate: a password gate belongs to the private token link, and the open directory must not
+ * advertise a page it cannot open.
+ */
 function directoryListingConditions() {
   return and(
     eq(employeePublicProfiles.directoryListing, true),
     eq(employeePublicProfiles.status, "published"),
     eq(employees.status, "active"),
+    isNull(employeePublicProfiles.passwordHash),
   );
+}
+
+export type PublicDirectoryOverview = {
+  enabled: boolean;
+  description: string | null;
+  passwordProtected: boolean;
+};
+
+/**
+ * The root page's only question. The directory-wide password still means something here: when it
+ * is set, the open address stays closed and the private `/directory/<token>` link is the way in.
+ */
+export async function getPublicDirectoryOverview(): Promise<PublicDirectoryOverview> {
+  const row = await ensureDirectorySettings();
+
+  return {
+    enabled: row.enabled,
+    description: row.description,
+    passwordProtected: Boolean(row.passwordHash),
+  };
 }
 
 export async function saveDirectoryDescription(adminId: string, description: string | null): Promise<void> {
@@ -305,7 +330,7 @@ export async function resolvePublicDirectory(token: string): Promise<PublicDirec
 
 export type DirectoryEntry = PublicProfileView & {
   profileId: string;
-  /** Same-origin `/p/<token>` path, or `null` when the person has no page that resolves. */
+  /** Same-origin `/employee/<slug>` path, or `null` when the person has no slug yet. */
   profileHref: string | null;
 };
 
@@ -329,7 +354,12 @@ export async function listDirectoryEntries(
   if (search) {
     const pattern = containsPattern(search);
     conditions.push(
-      or(ilike(employees.fullName, pattern), ilike(employees.designation, pattern), ilike(departments.name, pattern))!,
+      or(
+        ilike(employees.fullName, pattern),
+        ilike(employees.employeeCode, pattern),
+        ilike(employees.designation, pattern),
+        ilike(departments.name, pattern),
+      )!,
     );
   }
 
@@ -340,32 +370,23 @@ export async function listDirectoryEntries(
   }
 
   const rows = await getDb()
-    .select({ ...publicProfileColumns, activeTokenId: employeePublicProfiles.activeTokenId })
+    .select({ ...publicProfileColumns, slug: employeeSlugs.slug })
     .from(employeePublicProfiles)
     .innerJoin(employees, eq(employees.id, employeePublicProfiles.employeeId))
     .leftJoin(departments, eq(departments.id, employees.departmentId))
+    .leftJoin(
+      employeeSlugs,
+      and(eq(employeeSlugs.employeeId, employees.id), isNull(employeeSlugs.retiredAt)),
+    )
     .where(and(...conditions))
     .orderBy(asc(employees.fullName))
     .limit(limit);
 
-  const tokens = await revealShareTokens(rows.map((row) => row.activeTokenId));
-
   return rows.map((row) => ({
     ...toPublicProfileView(row),
     profileId: row.profileId,
-    // A listed person whose link cannot be opened stays a plain card: no half-built address.
-    // Cards link same-origin rather than to an absolute URL, so a visitor's browser never carries
-    // the directory's own share secret to somebody else's site in a `Referer`.
-    profileHref: cardProfileHref(row.activeTokenId, tokens),
+    profileHref: row.slug ? employeePath(row.slug) : null,
   }));
-}
-
-function cardProfileHref(
-  tokenId: string | null,
-  tokens: Map<string, RevealedShareToken>,
-): string | null {
-  const revealed = tokenId ? tokens.get(tokenId) : undefined;
-  return revealed ? profilePath(revealed.token) : null;
 }
 
 /** Department names that actually hold listed people, for the filter chips. */

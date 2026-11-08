@@ -1,12 +1,12 @@
 # Skyward Vision — Employee Management & QR Attendance Tracker
 
 Internal admin portal for Skyward Vision: employee records, departments, QR check-in and check-out,
-attendance visibility, reports and exports, company settings — plus unlisted public profile and
-directory pages the admin publishes on purpose. One admin signs in and manages everything; employees
-never get login accounts — they exist as records with a QR credential and, if the admin shares one,
-a public page.
+attendance visibility, reports and exports, company settings — plus a public employee directory at
+`/` and a readable profile page per employee. One admin signs in and manages everything; employees
+never get login accounts.
 
-No marketing site. `/` sends you to `/dashboard` when signed in and `/login` when not.
+`/` is the employee directory when the admin has opened it, and says so plainly when it is closed.
+Admins reach `/dashboard` from the header.
 
 **Out of scope by design:** leave, payroll, loans, expenses, recruitment, performance, any HRMS
 expansion, and any email/OTP/magic-link auth flow.
@@ -78,9 +78,11 @@ created, and the password is stored as a scrypt hash.
 - **Employees** — search, filter by status and department, sort, paginate; add and edit records with
   validated forms; open a profile with live attendance for today and history; activate or deactivate
   behind a confirmation. Records are never hard-deleted.
-- **QR scanner** — `/dashboard/scanner` checks people in and out. Point the camera at an employee's
-  card, or search by name or code when there is no camera; the check-in or check-out button press is
-  what records attendance.
+- **QR scanner** — `/dashboard/scanner` checks people in and out. Choose the CHECK-IN or CHECK-OUT
+  tab first; the selected tab decides what the scan records and never switches by itself. A scan
+  opens a confirmation with the employee's details and a single approve button — nothing is written
+  until it is pressed. Duplicate check-ins and unpaired check-outs are refused by the server, and
+  the manual search follows the same selected mode.
 - **Attendance** — any date window, filtered by employee, department or status, with totals and a
   per-employee-day table (cards on mobile). A wrong entry is corrected, not edited: the correction
   appends a superseding event with a reason and stays in the audit trail.
@@ -88,13 +90,16 @@ created, and the password is stored as a scrypt hash.
   or PDF; the same for one employee's window.
 - **Departments** — create, rename, activate/deactivate, search, and see how many employees sit in
   each.
-- **Public profiles** — per employee: approved text, skills and links, a per-field visibility map, an
-  optional password, publish / unpublish, generate or revoke the share address. Plus a roster-wide
-  screen to see and change the state of all of them.
-- **Public directory** — one switch, one revocable link, optional password, and a preview of what a
-  visitor would see. Listing an employee there is a separate opt-in per profile.
-- **Cards** — a branded CR80 employee card per employee, on screen and as a PDF, with the QR either
-  for attendance or (when ticked) for the person's public profile.
+- **Public profiles** — per employee: a per-field visibility map (name, photograph, employee code,
+  designation, department, email, phone, attendance), an optional password, publish / unpublish, and
+  a readable `/employee/<name>` address plus a revocable `/p/<token>` link. Contact details and
+  attendance are off unless the admin approves them. A roster-wide screen shows every profile's state.
+- **Public directory** — `/` lists active, published employees with a photograph, name, employee
+  code, designation and department; searchable and filterable, and each card opens that person's
+  profile. The company-wide switch, optional password and private `/directory/<token>` link remain.
+  Deactivating an employee removes them from the directory automatically.
+- **Cards** — a branded CR80 employee card per employee, on screen and as a PDF, with a centred logo,
+  a centred QR and no employment-status pill (that stays in the admin record).
 - **Settings** — company name, timezone, standard check-in/out, late grace and working days; the
   admin account screen for username, name and password. Changing the password signs out every
   device.
@@ -108,11 +113,12 @@ so instead of showing invented numbers.
 
 ## What a visitor can see
 
-`/p/<link>` is an unlisted employee profile: only the fields the admin ticked, with a button to the
-approved attendance summary when attendance is approved — and that summary can be downloaded as a
-PDF. `/directory/<link>` lists the employees opted in, searchable and filterable by department, and
-each card opens that person's profile. Both carry an **Admin dashboard** button in the header, are
-`noindex`, and never expose a private contact detail, a raw timestamp or another employee's data. A
+`/` is the employee directory: the people the admin has listed, each card opening a readable
+`/employee/<name>` profile with only the approved fields and, when attendance is approved, that
+person's aggregate summary (also downloadable as a PDF). Renaming an employee moves the readable
+address and forwards the old one. `/p/<link>` and `/directory/<link>` remain the unlisted addresses
+for private or password-gated sharing. Every public page carries an **Admin dashboard** button, is
+`noindex`, and never exposes a private contact detail, a raw timestamp or another employee's data. A
 revoked or unpublished address shows one sentence — "This link no longer opens" — and nothing else.
 
 ## Known limits

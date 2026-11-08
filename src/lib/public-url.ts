@@ -37,6 +37,15 @@ export function directoryPath(token: string): string {
   return `/directory/${token}`;
 }
 
+/** The readable, unlisted-secret address of one person's public profile. */
+export function employeePath(slug: string): string {
+  return `/employee/${slug}`;
+}
+
+export function employeeUrl(base: string, slug: string): string {
+  return `${base}${employeePath(slug)}`;
+}
+
 export function profileUrl(base: string, token: string): string {
   return `${base}${profilePath(token)}`;
 }

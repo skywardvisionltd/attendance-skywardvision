@@ -7,7 +7,8 @@ import { employees } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
 import { recordAudit } from "@/server/audit";
 import { employeeSchema, fieldErrors, type EmployeeInput } from "@/server/validation";
-import { hideEmployeeFromPublic } from "@/server/profiles";
+import { hideEmployeeFromPublic, listEmployeePublicly } from "@/server/profiles";
+import { ensureEmployeeSlug, rotateEmployeeSlug } from "@/server/slugs";
 import { ensureQrCredential } from "@/server/qr";
 import type { FormState } from "@/server/actions/auth";
 
@@ -95,6 +96,14 @@ export async function createEmployeeAction(
     // printed straight away and no one has to remember to issue one.
     await ensureQrCredential(created.id, admin.id);
 
+    // An active employee is public by default: readable address, published profile, directory
+    // card. An inactive record keeps its address but never reaches a visitor.
+    if (result.data.status === "active") {
+      await listEmployeePublicly(created.id, created.fullName, admin.id);
+    } else {
+      await ensureEmployeeSlug(created.id, created.fullName);
+    }
+
     await recordAudit({
       adminId: admin.id,
       category: "employee",
@@ -145,6 +154,20 @@ export async function updateEmployeeAction(
       .returning({ fullName: employees.fullName });
 
     if (!updated) return { ok: false, message: "That employee no longer exists." };
+
+    // A renamed employee gets a new readable address; the old one is retired and redirects, so a
+    // URL shared under the previous name keeps working.
+    if (before && before.fullName !== result.data.fullName) {
+      await rotateEmployeeSlug(id, result.data.fullName);
+    }
+
+    if (before && before.status !== result.data.status) {
+      if (result.data.status === "active") {
+        await listEmployeePublicly(id, updated.fullName, admin.id);
+      } else {
+        await hideEmployeeFromPublic(id, admin.id);
+      }
+    }
 
     const changed = before ? changedFields(before, result.data) : [];
     await recordAudit({
@@ -211,8 +234,12 @@ export async function setEmployeeStatusAction(
   });
 
   // Retiring someone takes their page and directory card down with it; the attendance history and
-  // the employee record stay exactly as they were.
-  if (status === "inactive") await hideEmployeeFromPublic(id, admin.id);
+  // the employee record stay exactly as they were. Activating puts them back on the public side.
+  if (status === "inactive") {
+    await hideEmployeeFromPublic(id, admin.id);
+  } else {
+    await listEmployeePublicly(id, updated.fullName, admin.id);
+  }
 
   return { ok: true, message: status === "active" ? "Employee activated." : "Employee deactivated." };
 }

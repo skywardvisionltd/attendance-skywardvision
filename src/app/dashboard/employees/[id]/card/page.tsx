@@ -74,16 +74,11 @@ export default async function EmployeeQrCardPage(props: {
           className="flex flex-col overflow-hidden rounded-[16px] border border-line bg-surface shadow-raised"
           data-print-card
         >
-          <header className="flex items-center justify-between gap-3 bg-navy px-4 py-3.5">
-            <BrandLogo heightClass="h-8" tone="dark" />
-            <p className="text-right text-[10px] font-semibold uppercase tracking-[0.16em] text-surface/75">
-              Attendance
-              <br />
-              card
-            </p>
+          <header className="flex items-center justify-center bg-navy px-4 py-4">
+            <BrandLogo heightClass="h-11" tone="dark" />
           </header>
 
-          <div className="flex flex-col items-center gap-3 px-4 py-5 text-center">
+          <div className="flex flex-col items-center gap-3 px-5 py-6 text-center">
             <Avatar
               name={employee.fullName}
               photoUrl={employee.photoUrl}
@@ -91,14 +86,16 @@ export default async function EmployeeQrCardPage(props: {
               tone="navy"
             />
             <div className="min-w-0">
-              <h1 className="text-balance text-lg font-semibold leading-tight text-navy">
+              <h1 className="text-balance text-xl font-semibold leading-tight text-navy">
                 {employee.fullName}
               </h1>
-              <p className="numeric mt-1 text-sm text-cyan-deep">{employee.employeeCode}</p>
+              <p className="numeric mt-1 text-sm font-medium tracking-wide text-cyan-deep">
+                {employee.employeeCode}
+              </p>
             </div>
 
             {details.length ? (
-              <dl className="mt-1 w-full space-y-1 border-y border-line-soft py-3 text-left">
+              <dl className="mt-1 w-full space-y-1.5 border-y border-line-soft py-3.5 text-left">
                 {details.map((item) => (
                   <div key={item.label} className="flex items-baseline gap-2">
                     <dt className="w-[6.5rem] shrink-0 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
@@ -111,11 +108,7 @@ export default async function EmployeeQrCardPage(props: {
             ) : null}
 
             {credential.payload || profileQr ? (
-              <div
-                className={`mt-1 flex gap-3 ${
-                  profileQr && credential.payload ? "items-start justify-between" : "flex-col items-center"
-                }`}
-              >
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-4">
                 {credential.payload ? (
                   <QrPlate
                     alt={`Attendance QR code for ${employee.fullName}`}

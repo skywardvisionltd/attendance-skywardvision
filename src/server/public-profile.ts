@@ -3,23 +3,24 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { attendanceSessions, departments, employees, employeePublicProfiles } from "@/db/schema";
 import { firstOfMonth, shiftCalendarDate } from "@/lib/date-range";
-import { profileLinksSchema, type PublicPeriod } from "@/server/validation";
+import { type PublicPeriod } from "@/server/validation";
 import { normaliseVisibility } from "@/server/profiles";
+import { resolveEmployeeSlug } from "@/server/slugs";
 
 /**
  * What a visitor is allowed to read about one employee. Every slot is `null` unless the admin
- * approved that field, so a public surface has no private column to forget to hide: employee code,
- * email and phone are simply not in this object.
+ * approved that field, so a public surface has no private column to forget to hide. Free-text
+ * profile sections are deliberately absent: this is an identity page, not a portfolio.
  */
 export type PublicProfileView = {
   employeeId: string;
   displayName: string | null;
+  employeeCode: string | null;
   photograph: string | null;
   designation: string | null;
   department: string | null;
-  biography: string | null;
-  skills: string[];
-  links: { label: string; url: string }[];
+  email: string | null;
+  phone: string | null;
   /** The summary page exists only when this is true; the figures themselves are never stored here. */
   attendanceApproved: boolean;
   updatedAt: Date;
@@ -30,12 +31,12 @@ export const publicProfileColumns = {
   profileId: employeePublicProfiles.id,
   employeeId: employees.id,
   fullName: employees.fullName,
+  employeeCode: employees.employeeCode,
   designation: employees.designation,
   departmentName: departments.name,
   photoUrl: employees.photoUrl,
-  biography: employeePublicProfiles.biography,
-  skills: employeePublicProfiles.skills,
-  links: employeePublicProfiles.links,
+  email: employees.email,
+  phone: employees.phone,
   visibility: employeePublicProfiles.visibility,
   updatedAt: employeePublicProfiles.updatedAt,
 };
@@ -44,32 +45,71 @@ export type PublicProfileSource = {
   profileId: string;
   employeeId: string;
   fullName: string;
+  employeeCode: string;
   designation: string | null;
   departmentName: string | null;
   photoUrl: string | null;
-  biography: string | null;
-  skills: string[];
-  links: unknown;
+  email: string | null;
+  phone: string | null;
   visibility: unknown;
   updatedAt: Date;
 };
 
 export function toPublicProfileView(source: PublicProfileSource): PublicProfileView {
   const visibility = normaliseVisibility(source.visibility);
-  const links = profileLinksSchema.safeParse(source.links);
 
   return {
     employeeId: source.employeeId,
     displayName: visibility.displayName ? source.fullName : null,
+    employeeCode: visibility.employeeCode ? source.employeeCode : null,
     photograph: visibility.photograph ? source.photoUrl?.trim() || null : null,
     designation: visibility.designation ? source.designation : null,
     department: visibility.department ? source.departmentName : null,
-    biography: visibility.biography ? source.biography : null,
-    skills: visibility.skills ? source.skills : [],
-    links: visibility.links && links.success ? links.data : [],
+    email: visibility.email ? source.email?.trim() || null : null,
+    phone: visibility.phone ? source.phone?.trim() || null : null,
     attendanceApproved: visibility.attendance,
     updatedAt: source.updatedAt,
   };
+}
+
+export type PublicProfileBySlug =
+  | { kind: "ok"; profile: PublicProfileView; slug: string }
+  | { kind: "moved"; toSlug: string }
+  | { kind: "unavailable" };
+
+/**
+ * The published page behind `/employee/<slug>`. A retired slug answers with the person's current
+ * address so an old shared URL keeps working. Password-protected profiles are not served here:
+ * their gate is bound to a private token, and this path must not become a way around it.
+ */
+export async function readPublicProfileBySlug(slug: string): Promise<PublicProfileBySlug> {
+  const resolution = await resolveEmployeeSlug(slug);
+  if (!resolution) return { kind: "unavailable" };
+
+  if (resolution.retired && resolution.activeSlug && resolution.activeSlug !== slug) {
+    return { kind: "moved", toSlug: resolution.activeSlug };
+  }
+
+  const [row] = await getDb()
+    .select({
+      ...publicProfileColumns,
+      passwordHash: employeePublicProfiles.passwordHash,
+    })
+    .from(employeePublicProfiles)
+    .innerJoin(employees, eq(employees.id, employeePublicProfiles.employeeId))
+    .leftJoin(departments, eq(departments.id, employees.departmentId))
+    .where(
+      and(
+        eq(employeePublicProfiles.employeeId, resolution.employeeId),
+        eq(employeePublicProfiles.status, "published"),
+        eq(employees.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!row || row.passwordHash) return { kind: "unavailable" };
+
+  return { kind: "ok", profile: toPublicProfileView(row), slug };
 }
 
 /** The published page behind one profile row. `null` when its employee has since been deleted. */

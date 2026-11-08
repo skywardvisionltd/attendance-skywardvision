@@ -25,7 +25,6 @@ export type CardDocument = {
   department: string | null;
   /** Company-local `yyyy-mm-dd`, formatted by the caller. */
   hireDate: string | null;
-  status: "active" | "inactive";
   /** Formatted issue date of the QR credential, or null when none is live. */
   issuedOn: string | null;
   photograph: Photograph | null;
@@ -35,25 +34,29 @@ export type CardDocument = {
   profileQr: Buffer | null;
 };
 
-function band(doc: PDFKit.PDFDocument, card: CardDocument) {
-  doc.rect(0, 0, W, 27).fill(PALETTE.navy);
+const BAND = 30;
 
+function band(doc: PDFKit.PDFDocument, card: CardDocument) {
+  doc.rect(0, 0, W, BAND).fill(PALETTE.navy);
+
+  // The lockup is the card's one brand mark: centred and large enough to stay legible after
+  // printing at 54 mm wide. The status is deliberately absent — it belongs in the admin record.
+  const logoW = 48;
+  const logoH = (logoW * 180) / 500;
   const logo = logoSvg("SKYWARD_LOGO_Dark_MODE");
   if (logo) {
-    SVGtoPDF(doc, logo, PAD, 7.5, { width: 33.3, height: 12 });
+    SVGtoPDF(doc, logo, (W - logoW) / 2, (BAND - logoH) / 2, { width: logoW, height: logoH });
   } else {
-    doc.font("Helvetica-Bold").fontSize(7).fillColor(PALETTE.surface).text(t(card.company), PAD, 10);
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(8)
+      .fillColor(PALETTE.surface)
+      .text(t(card.company), 0, (BAND - 8) / 2, { width: W, align: "center" });
   }
-
-  doc
-    .font("Helvetica-Bold")
-    .fontSize(4.6)
-    .fillColor(card.status === "active" ? PALETTE.cyan : PALETTE.inkFaint)
-    .text(t(card.status.toUpperCase()), W - PAD - 40, 12, { width: 40, align: "right", characterSpacing: 0.5 });
 }
 
 function portrait(doc: PDFKit.PDFDocument, card: CardDocument, top: number) {
-  const size = 42;
+  const size = 46;
   const x = (W - size) / 2;
 
   doc.roundedRect(x, top, size, size, 6).fill(PALETTE.cyanTint);
@@ -78,14 +81,21 @@ function portrait(doc: PDFKit.PDFDocument, card: CardDocument, top: number) {
 
 function identity(doc: PDFKit.PDFDocument, card: CardDocument, top: number) {
   const width = W - PAD * 2;
+  const length = card.employeeName.length;
 
-  // The name takes a line or two at a size that still fits either way; pdfkit tracks `doc.y`
-  // after text, so the code below lands wherever the longest name ends.
+  // The name takes at most two lines at a size that still fits; pdfkit tracks `doc.y` after
+  // text, so the code below lands wherever the longest name ends. `height` keeps a pathological
+  // name from pushing the field rows into the code plate.
   doc
     .font("Helvetica-Bold")
-    .fontSize(card.employeeName.length > 26 ? 8 : 9.2)
+    .fontSize(length > 48 ? 7.6 : length > 26 ? 8.6 : 9.6)
     .fillColor(PALETTE.navy)
-    .text(t(card.employeeName), PAD, top, { width, align: "center" });
+    .text(t(card.employeeName), PAD, top, {
+      width,
+      align: "center",
+      height: 23,
+      ellipsis: true,
+    });
 
   doc
     .font("Helvetica-Bold")
@@ -94,11 +104,11 @@ function identity(doc: PDFKit.PDFDocument, card: CardDocument, top: number) {
     .text(t(card.employeeCode), PAD, doc.y + 2.5, {
       width,
       align: "center",
-      characterSpacing: 0.8,
+      characterSpacing: 0.9,
       lineBreak: false,
     });
 
-  return doc.y + 7;
+  return doc.y + 6;
 }
 
 function fieldRows(doc: PDFKit.PDFDocument, rows: { label: string; value: string }[], top: number) {
@@ -118,12 +128,20 @@ function fieldRows(doc: PDFKit.PDFDocument, rows: { label: string; value: string
         characterSpacing: 0.4,
         lineBreak: false,
       });
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(6)
-      .fillColor(PALETTE.navy)
-      .text(t(row.value), PAD + labelWidth, y, { width: valueWidth, align: "right", lineBreak: false, ellipsis: true });
-    y += 11;
+
+    doc.font("Helvetica-Bold").fontSize(6);
+    let value = t(row.value);
+    if (doc.widthOfString(value) > valueWidth) {
+      while (value.length > 1 && doc.widthOfString(`${value}…`) > valueWidth) {
+        value = value.slice(0, -1);
+      }
+      value += "…";
+    }
+    // Right-aligned without a width option: PDFKit wraps whenever a width is present, and a
+    // wrapped value would run into the next field's row.
+    const valueX = PAD + labelWidth + valueWidth - doc.widthOfString(value);
+    doc.fillColor(PALETTE.navy).text(value, valueX, y, { lineBreak: false });
+    y += 10.5;
     doc
       .moveTo(PAD, y - 3.5)
       .lineTo(W - PAD, y - 3.5)
@@ -132,7 +150,7 @@ function fieldRows(doc: PDFKit.PDFDocument, rows: { label: string; value: string
       .stroke();
   }
 
-  return y + 1;
+  return y;
 }
 
 function code(doc: PDFKit.PDFDocument, png: Buffer, x: number, y: number, size: number) {
@@ -167,23 +185,33 @@ function codes(doc: PDFKit.PDFDocument, card: CardDocument, top: number) {
     return top + height + 6;
   }
 
+  // Whatever vertical room the fields left, minus the caption line and the gap above the footer.
+  // Sizes shrink instead of the plate creeping into the last field row.
+  const room = H - 21 - 4 - top - 9;
+
   if (card.attendanceQr && card.profileQr) {
-    const size = 46;
+    const size = Math.min(42, Math.max(30, room));
     const gap = (W - PAD * 2 - size * 2) / 2;
     const left = PAD;
     const right = PAD + size + gap;
 
     code(doc, card.attendanceQr, left, top, size);
     code(doc, card.profileQr, right, top, size);
-    caption(doc, "Attendance", left, top + size + 3, size);
-    caption(doc, "My profile", right, top + size + 3, size);
+    caption(doc, "Attendance", left, top + size + 3.5, size);
+    caption(doc, "My profile", right, top + size + 3.5, size);
     return top + size + 12;
   }
 
-  const size = 60;
+  const size = Math.min(50, Math.max(32, room));
   const x = (W - size) / 2;
   code(doc, (card.attendanceQr ?? card.profileQr)!, x, top, size);
-  caption(doc, card.attendanceQr ? "Scan to check in" : "Open this profile", PAD, top + size + 3, W - PAD * 2);
+  caption(
+    doc,
+    card.attendanceQr ? "Attendance check-in / check-out" : "Open this profile",
+    PAD,
+    top + size + 3.5,
+    W - PAD * 2,
+  );
   return top + size + 12;
 }
 
@@ -230,7 +258,7 @@ export function cardPdf(card: CardDocument): Promise<Buffer> {
   doc.rect(0, 0, W, H).fill(PALETTE.surface);
 
   band(doc, card);
-  let y = portrait(doc, card, 32);
+  let y = portrait(doc, card, BAND + 7);
   y = identity(doc, card, y);
 
   const rows = [
@@ -240,7 +268,8 @@ export function cardPdf(card: CardDocument): Promise<Buffer> {
   ];
   y = fieldRows(doc, rows, y + 2);
 
-  codes(doc, card, Math.min(y + 3, H - 108));
+  // The code plate takes whatever room is left; a long name shrinks it rather than overlapping it.
+  codes(doc, card, y + 3);
   footer(doc, card);
 
   return new Promise((resolve, reject) => {

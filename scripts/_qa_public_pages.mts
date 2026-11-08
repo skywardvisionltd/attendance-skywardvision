@@ -17,10 +17,11 @@ const { admins, attendanceSessions, employeePublicProfiles, employees } = await 
 const profiles = await import("@/server/profiles");
 const directory = await import("@/server/directory");
 const shareLinks = await import("@/server/share-links");
-const { DEFAULT_PROFILE_VISIBILITY } = await import("@/server/validation");
+const { capturePublicState, restorePublicState } = await import("./_qa_state");
 const { getSettings } = await import("@/server/queries");
 const { companyDayOf } = await import("@/lib/time");
 const { readAttendanceSummary, readPublicProfile } = await import("@/server/public-profile");
+const { activeEmployeeSlug } = await import("@/server/slugs");
 
 const problems: string[] = [];
 function expect(label: string, ok: boolean) {
@@ -31,14 +32,19 @@ function expect(label: string, ok: boolean) {
 const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+// Every closed public surface shares one heading, so the specific reason lives in the detail.
+const CLOSED = "This link no longer opens";
+const UNPUBLISHED = "This employee profile is not published";
+
 async function html(path: string) {
   const response = await fetch(`${BASE}${path}`);
   const text = await response.text();
   // The dev server can hand back a prerendered shell alongside the streamed body, so the status
   // code alone does not tell the story: the sentence the visitor actually reads decides it.
-  const clue = /This link no longer opens|Nothing lives at this address|password protected/.exec(
-    text.replace(/<script[\s\S]*?<\/script>/g, ""),
-  )?.[0];
+  const clue =
+    /This link no longer opens|Nothing lives at this address|password protected|This employee profile is not published/.exec(
+      text.replace(/<script[\s\S]*?<\/script>/g, ""),
+    )?.[0];
   return { code: response.status, text, clue: clue ?? "" };
 }
 
@@ -77,24 +83,21 @@ const subject = {
 };
 console.log(`subject: ${subject.name}${subjectRow.sessions ? " (has attendance)" : " (no attendance)"}`);
 
-const biography = "QA probe biography: builds attendance tooling.";
-const skill = "QA Probe Skill";
-const linkLabel = "QA Probe Link";
-const linkUrl = "https://example.com/qa-probe";
+const subjectState = await capturePublicState(subject.id);
+let gateState: Awaited<ReturnType<typeof capturePublicState>> | null = null;
 
-await profiles.saveProfileDetails(subject.id, admin.id, {
-  biography,
-  skills: [skill],
-  links: [{ label: linkLabel, url: linkUrl }],
-});
+const subjectSlug = await activeEmployeeSlug(subject.id);
+const readablePath = subjectSlug ? `/employee/${subjectSlug}` : null;
+expect("the subject has a readable address", readablePath !== null);
+
 await profiles.saveProfileVisibility(subject.id, admin.id, {
   displayName: true,
   photograph: true,
   designation: true,
   department: true,
-  biography: true,
-  skills: true,
-  links: true,
+  employeeCode: true,
+  email: false,
+  phone: false,
   attendance: true,
 });
 await profiles.setDirectoryListing(subject.id, admin.id, true);
@@ -110,13 +113,9 @@ const directoryPath = pathOf(directoryLink.url);
 const page = await html(profilePath);
 expect("profile link renders 200", page.code === 200);
 expect("profile page names the employee", page.text.includes(esc(subject.name)));
-expect("profile page shows the approved biography", page.text.includes(esc(biography)));
-expect("profile page shows the approved skill", page.text.includes(esc(skill)));
-expect("profile page shows the approved link label", page.text.includes(esc(linkLabel)));
-expect("approved link opens without referrer or follow", page.text.includes('rel="noreferrer noopener nofollow"'));
+expect("profile page shows the approved employee code", page.text.includes(esc(subject.code)));
 expect("approved attendance offers the summary", page.text.includes("Show attendance"));
 expect("profile page asks search engines to stay away", page.text.includes('<meta name="robots" content="noindex, nofollow"'));
-expect("profile page leaks no employee code", !page.text.includes(esc(subject.code)));
 expect("profile page leaks no email", !subject.email || !page.text.includes(esc(subject.email)));
 expect("profile page leaks no phone", !subject.phone || !page.text.includes(esc(subject.phone)));
 expect("profile page carries no password field", !page.text.includes('type="password"'));
@@ -153,9 +152,9 @@ expect("directory link renders 200", list.code === 200);
 expect("directory page is headed as a directory", list.text.includes("Employee directory"));
 expect("directory page lists the approved person", list.text.includes(esc(subject.name)));
 expect("directory count matches the query", list.text.includes(`Showing ${entries.length}`));
-expect("directory cards point at profile pages", list.text.includes('href="/p/'));
+expect("directory cards point at profile pages", list.text.includes('href="/employee/'));
 expect("directory page asks search engines to stay away", list.text.includes('<meta name="robots" content="noindex, nofollow"'));
-expect("directory page leaks no employee code", !list.text.includes(esc(subject.code)));
+expect("directory page shows the approved employee code", list.text.includes(esc(subject.code)));
 
 const departments = await directory.directoryDepartments();
 const search = await html(`${listPath}?q=${encodeURIComponent(subject.name.split(" ")[0] ?? subject.name)}`);
@@ -176,22 +175,17 @@ expect("an over-long search is treated as no search", longSearch.code === 200);
 // ---------------------------------------------------------------- gates
 
 const gateProfile = staff.find((row) => row.id !== subject.id);
-const gatedBiography = "Gated probe biography: must stay behind the password.";
 if (gateProfile) {
-  await profiles.saveProfileDetails(gateProfile.id, admin.id, {
-    biography: gatedBiography,
-    skills: [],
-    links: [],
-  });
+  gateState = await capturePublicState(gateProfile.id);
   await profiles.setProfilePassword(gateProfile.id, admin.id, "probe-share-password");
   await profiles.saveProfileVisibility(gateProfile.id, admin.id, {
     displayName: true,
     photograph: true,
     designation: true,
     department: true,
-    biography: false,
-    skills: false,
-    links: false,
+    employeeCode: true,
+    email: false,
+    phone: false,
     attendance: false,
   });
   const gated = await profiles.publishProfile(gateProfile.id, admin.id);
@@ -200,7 +194,7 @@ if (gateProfile) {
   const locked = await html(gatedPath);
   expect("a password-protected profile renders its gate", locked.code === 200 && locked.text.includes("This profile is password protected"));
   expect("the gate asks for a password", locked.text.includes('type="password"'));
-  expect("the gate does not leak the biography", !locked.text.includes(esc(gatedBiography)));
+  expect("the gate does not leak the employee's name", !locked.text.includes(esc(gateProfile.name)));
 
   const [gatedRow] = await getDb()
     .select({ tokenId: employeePublicProfiles.activeTokenId })
@@ -229,13 +223,36 @@ if (gateProfile) {
   }
 }
 
+// ---------------------------------------------------------------- readable address
+
+if (readablePath) {
+  const readable = await html(readablePath);
+  expect("the readable address renders the published person", readable.code === 200 && readable.text.includes(esc(subject.name)));
+  expect("the readable address shows the approved employee code", readable.text.includes(esc(subject.code)));
+  expect("the readable address leaks no email", !subject.email || !readable.text.includes(esc(subject.email)));
+  expect("the readable address leaks no phone", !subject.phone || !readable.text.includes(esc(subject.phone)));
+
+  // The readable path is not a way around the private-link gate: once the profile has a password,
+  // its slug must stop answering rather than render the same person at a second address.
+  await profiles.setProfilePassword(subject.id, admin.id, "probe-share-password");
+  const gatedReadable = await html(readablePath);
+  expect(
+    "a password-protected profile is not served at its readable address",
+    gatedReadable.clue === CLOSED &&
+      gatedReadable.text.includes(UNPUBLISHED) &&
+      !gatedReadable.text.includes(esc(subject.name)),
+  );
+  expect("the closed readable address offers no password field", !gatedReadable.text.includes('type="password"'));
+
+  await profiles.setProfilePassword(subject.id, admin.id, null);
+  expect("removing the gate reopens the readable address", (await html(readablePath)).clue === "");
+}
+
 // ---------------------------------------------------------------- closing and rotating
 
 const beforeRotation = profilePath;
 const regenerated = await profiles.regenerateProfileLink(subject.id, admin.id);
 const rotatedPath = pathOf(regenerated.url);
-
-const CLOSED = "This link no longer opens";
 
 expect("regeneration leaves the profile published", regenerated.status === "published");
 
@@ -247,12 +264,21 @@ expect("the new profile address resolves", rotated.code === 200 && rotated.clue 
 
 await profiles.unpublishProfile(subject.id, admin.id);
 expect("unpublishing closes the page", (await html(rotatedPath)).clue === CLOSED);
+if (readablePath) {
+  expect("unpublishing closes the readable address", (await html(readablePath)).clue === CLOSED);
+}
 
 await profiles.publishProfile(subject.id, admin.id);
 expect("re-publishing opens it again", (await html(rotatedPath)).clue === "");
+if (readablePath) {
+  expect("re-publishing reopens the readable address", (await html(readablePath)).clue === "");
+}
 
 await profiles.revokeProfileLink(subject.id, admin.id);
 expect("revoking the link closes the page", (await html(rotatedPath)).clue === CLOSED);
+if (readablePath) {
+  expect("revoking closes the readable address", (await html(readablePath)).clue === CLOSED);
+}
 
 await directory.disableDirectory(admin.id);
 expect("closing the directory stops its link", (await html(pathOf(directoryLink.url))).clue === CLOSED);
@@ -274,27 +300,22 @@ const [profileRow] = await getDb()
   .limit(1);
 
 const view = await readPublicProfile(profileRow?.id ?? "");
-expect("the public DTO has no email, phone or code slot", view !== null && !("email" in view) && !("phone" in view) && !("employeeCode" in view));
+expect(
+  "the public DTO hides unapproved contact details",
+  view !== null && view.email === null && view.phone === null,
+);
+expect("the public DTO reports an approved employee code", view?.employeeCode === subject.code);
 expect("the DTO does report the employee id its own summary needs", view?.employeeId === subject.id);
 
 // ---------------------------------------------------------------- leave no QA residue
 
-// What was written here was invented for the probe, so it goes back the way it came: content
-// cleared, visibility restored to the safe default, and every link minted during the run retired
-// so no half-known public address is left pointing at this database.
-await profiles.saveProfileDetails(subject.id, admin.id, { biography: null, skills: [], links: [] });
-await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);
-await profiles.setDirectoryListing(subject.id, admin.id, false);
-await profiles.revokeProfileLink(subject.id, admin.id);
-
-if (gateProfile) {
-  await profiles.saveProfileDetails(gateProfile.id, admin.id, { biography: null, skills: [], links: [] });
-  await profiles.revokeProfileLink(gateProfile.id, admin.id);
-}
-
-await directory.revokeDirectoryLink(admin.id);
-await directory.disableDirectory(admin.id);
-console.log("probe content cleared and probe links retired");
+// Both people and the directory switch were borrowed, not created, so they go back exactly as
+// they were found. A link this run revoked cannot come back — that is revocation working, not a
+// bug — and the helper reports any address it had to mint instead of implying nothing moved.
+const notes = await restorePublicState(subjectState, admin.id);
+if (gateState) notes.push(...(await restorePublicState(gateState, admin.id)));
+for (const note of notes) console.log(`  note: ${note}`);
+console.log("public surfaces restored to their pre-run state");
 
 if (problems.length > 0) {
   console.error("PUBLIC PAGE CHECKS FAILED:", problems);

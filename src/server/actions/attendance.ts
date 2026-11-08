@@ -9,7 +9,14 @@ import { getOpenSession, getSessionByDay, getSessionById } from "@/server/querie
 import { getEmployee } from "@/server/queries/employees";
 import { getSettings } from "@/server/queries/settings";
 import { resolveScannedToken } from "@/server/qr";
-import { fieldErrors, markSchema, scanSchema, correctionSchema, type FieldErrors } from "@/server/validation";
+import {
+  fieldErrors,
+  markSchema,
+  scanActionSchema,
+  scanSchema,
+  correctionSchema,
+  type FieldErrors,
+} from "@/server/validation";
 import type { FormState } from "@/server/actions/auth";
 
 export type MarkState = FormState & {
@@ -17,6 +24,8 @@ export type MarkState = FormState & {
   detail?: string;
   employeeName?: string;
   employeeCode?: string;
+  /** The action that was actually written, so the success panel never has to infer it. */
+  action?: "check_in" | "check_out";
 };
 
 /** The pages that show attendance must all agree once a mark is written. */
@@ -64,6 +73,7 @@ export async function markAttendanceAction(
       case "recorded":
         return {
           ok: true,
+          action: "check_in",
           message: `Checked in at ${clock}.`,
           detail: `${outcome.session?.employeeName ?? "Employee"} checked in at ${clock}.`,
           employeeName: outcome.session?.employeeName,
@@ -112,6 +122,7 @@ export async function markAttendanceAction(
   if (outcome.kind === "recorded") {
     return {
       ok: true,
+      action: "check_out",
       message: `Checked out at ${clock}.`,
       detail: `${session.employeeName} checked out at ${clock}${
         outcome.workedText ? ` after ${outcome.workedText}` : ""
@@ -279,9 +290,18 @@ export async function recordScanAction(
 ): Promise<MarkState> {
   const admin = await requireAdmin();
 
-  const scan = scanSchema.safeParse({ payload: formData.get("payload") ?? "" });
-  const action = formData.get("action") === "check_out" ? "check_out" : "check_in";
-  if (!scan.success) return { ok: false, errors: fieldErrors(scan.error.issues) };
+  const scan = scanActionSchema.safeParse({
+    payload: formData.get("payload") ?? "",
+    action: formData.get("action") ?? "",
+  });
+  if (!scan.success) {
+    return {
+      ok: false,
+      message: "The attendance action was not recognised. Choose check-in or check-out and try again.",
+      errors: fieldErrors(scan.error.issues),
+    };
+  }
+  const action = scan.data.action;
 
   const resolution = await resolveScannedToken(scan.data.payload);
   if (resolution.kind !== "valid") {
@@ -326,6 +346,7 @@ export async function recordScanAction(
     if (outcome.kind === "recorded") {
       return {
         ok: true,
+        action: "check_in",
         message: `Check-in saved at ${clock}.`,
         detail: `${outcome.session?.employeeName ?? "Employee"} checked in at ${clock} from a QR scan.`,
         employeeName: outcome.session?.employeeName,
@@ -362,6 +383,7 @@ export async function recordScanAction(
   if (outcome.kind === "recorded") {
     return {
       ok: true,
+      action: "check_out",
       message: `Check-out saved at ${clock}.`,
       detail: `${session.employeeName} checked out at ${clock}${
         outcome.workedText ? ` after ${outcome.workedText}` : ""

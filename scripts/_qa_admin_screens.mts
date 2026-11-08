@@ -21,6 +21,7 @@ const {
 } = await import("@/db/schema");
 const profiles = await import("@/server/profiles");
 const directory = await import("@/server/directory");
+const { capturePublicState, restorePublicState } = await import("./_qa_state");
 const { DEFAULT_PROFILE_VISIBILITY } = await import("@/server/validation");
 
 process.env.APP_URL ??= "http://localhost:3111";
@@ -92,11 +93,8 @@ if (!subjectRow) throw new Error("No active employee to manage.");
 const subject = { id: subjectRow.id, name: subjectRow.name, code: subjectRow.code };
 console.log(`subject: ${subject.name}`);
 
-const biography = "Admin-screen probe biography: keeps the roster honest.";
-const skills = ["Roster checks", "Share links"];
-const link = { label: "Website", url: "https://example.com/probe" };
+const subjectState = await capturePublicState(subject.id);
 
-await profiles.saveProfileDetails(subject.id, admin.id, { biography, skills, links: [link] });
 await profiles.saveProfileVisibility(subject.id, admin.id, {
   ...DEFAULT_PROFILE_VISIBILITY,
   attendance: true,
@@ -145,9 +143,10 @@ expect("employee page gained the section", has(detail, "Public profile"));
 expect("employee page gained the anchor", has(detail, 'href="#public-profile"'));
 expect("section shows the share heading", has(detail, "Share link"));
 expect("section carries the address", shareFieldValue(detail.text, "/p/") === published.url);
-expect("section holds the biography", has(detail, esc(biography)));
-expect("section holds a skill", has(detail, esc(skills[0])));
-expect("section holds the link label", has(detail, esc(link.label)));
+expect("section carries the readable address", has(detail, "/employee/"));
+expect("visibility form offers the employee code", has(detail, "Employee code"));
+expect("visibility form offers email", has(detail, "Email"));
+expect("visibility form offers phone", has(detail, "Phone"));
 expect("visibility form offers attendance", has(detail, "Attendance summary"));
 expect("password card is present", has(detail, "Link password"));
 expect("password state is reported", has(detail, "password protected"));
@@ -188,14 +187,14 @@ expect(
 const lockedProfile = await html(`${new URL(published.url).pathname}?probe=1`);
 expect("password-protected profile still answers", lockedProfile.code === 200);
 expect("and shows the gate", has(lockedProfile, "This profile is password protected"));
-expect("the session cookie does not unlock a share gate", !lockedProfile.text.includes(esc(biography)));
+expect("the session cookie does not unlock a share gate", !lockedProfile.text.includes(esc(subject.name)));
 
 // With the password removed the same address opens the real page.
 await profiles.setProfilePassword(subject.id, admin.id, null);
 const publicProfile = await html(new URL(published.url).pathname);
 expect("published profile opens", publicProfile.code === 200);
 expect("published profile shows the name", has(publicProfile, esc(subject.name)));
-expect("published profile shows the approved biography", has(publicProfile, esc(biography)));
+expect("published profile shows the approved employee code", has(publicProfile, esc(subject.code)));
 expect("published profile offers the attendance button", has(publicProfile, "Show attendance"));
 
 const summary = await html(`${new URL(published.url).pathname}/attendance`);
@@ -211,7 +210,7 @@ expect("and the admin screen reports it", has(await html("/dashboard/directory")
 await directory.setDirectoryPassword(admin.id, null);
 const openDirectory = await html(new URL(directoryLink.url).pathname);
 expect("an open directory lists the person", has(openDirectory, esc(subject.name)));
-expect("and hands out the profile address", countOf(openDirectory.text, "/p/") >= 1);
+expect("and hands out the readable profile address", countOf(openDirectory.text, "/employee/") >= 1);
 
 // ---------------------------------------------------------------- unpublish, revoke, close
 
@@ -221,7 +220,7 @@ expect("unpublished row leaves the public state", !has(rowOf(unpublished, subjec
 expect("unpublished row reads as a draft", has(rowOf(unpublished, subject.name), ">Draft<"));
 expect("the address is still on file after unpublish", shareFieldValue(rowOf(unpublished, subject.name), "/p/") === published.url);
 const afterUnpublish = await html(new URL(published.url).pathname);
-expect("and the public page is closed", !afterUnpublish.text.includes(esc(biography)));
+expect("and the public page is closed", !afterUnpublish.text.includes(esc(subject.name)));
 
 await profiles.revokeProfileLink(subject.id, admin.id);
 const revoked = await html("/dashboard/public-profiles");
@@ -243,7 +242,6 @@ const audit = await getDb()
 
 const actions = new Set(audit.map((entry) => entry.action));
 for (const action of [
-  "profile.updated",
   "profile.visibility_changed",
   "profile.password_changed",
   "profile.published",
@@ -269,23 +267,33 @@ function auditEntriesHasSecret(summaries: string[]) {
 
 // ---------------------------------------------------------------- teardown
 
-await directory.setDirectoryPassword(admin.id, null);
-await profiles.setProfilePassword(subject.id, admin.id, null);
-await profiles.setDirectoryListing(subject.id, admin.id, false);
-await profiles.setCardProfileQr(subject.id, admin.id, false);
-await profiles.saveProfileDetails(subject.id, admin.id, { biography: null, skills: [], links: [] });
-await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);
-await directory.saveDirectoryDescription(admin.id, null);
-await directory.disableDirectory(admin.id);
+// The suite borrowed a real person's public state and the real directory switch, so it hands both
+// back rather than closing them. A link the run revoked cannot be restored, only re-minted; the
+// helper says so instead of pretending nothing moved.
+const notes = await restorePublicState(subjectState, admin.id);
+for (const note of notes) console.log(`  note: ${note}`);
 
-const [leftRow] = await getDb()
-  .select({ status: employeePublicProfiles.status, token: employeePublicProfiles.activeTokenId })
+const [restoredRow] = await getDb()
+  .select({
+    status: employeePublicProfiles.status,
+    listed: employeePublicProfiles.directoryListing,
+    token: employeePublicProfiles.activeTokenId,
+  })
   .from(employeePublicProfiles)
   .where(eq(employeePublicProfiles.employeeId, subject.id))
   .limit(1);
+const restoredDirectory = await directory.ensureDirectorySettings();
+
 expect(
-  "teardown leaves no live link",
-  leftRow !== undefined && leftRow.token === null && leftRow.status !== "published",
+  "teardown restores the profile it borrowed",
+  restoredRow?.status === subjectState.profile?.status &&
+    restoredRow?.listed === subjectState.profile?.directoryListing &&
+    Boolean(restoredRow?.token) === Boolean(subjectState.profile?.activeTokenId || subjectState.profile?.status === "published"),
+);
+expect(
+  "teardown restores the directory it borrowed",
+  restoredDirectory.enabled === subjectState.directory?.enabled &&
+    Boolean(restoredDirectory.passwordHash) === Boolean(subjectState.directory?.passwordHash),
 );
 
 console.log("");

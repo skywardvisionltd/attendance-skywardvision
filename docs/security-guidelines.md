@@ -89,16 +89,19 @@ The rule is that **no sensitive read or write trusts its own entry point**:
 | `/api/employees/search`, `/api/employees/[id]/qr` | `await requireAdmin()` |
 | Every export route under `/dashboard/**` | `await requireAdmin()` |
 | `/p/[token]`, `/directory/[token]`, their exports | share-token resolution only — never a session, and never the `employees` table |
+| `/`, `/employee/[slug]`, `/employee/[slug]/attendance`, its export | slug/token-free reads through `src/server/public-profile.ts`; the published/listed/active gate is re-evaluated per request |
 | `/api/health` | intentionally unauthenticated; returns `{status, database}` and nothing else |
 
 `src/lib/auth.ts` returns `null` for a cookie that names an admin who no longer exists, so deleting a
 row cannot leave a live session.
 
 Public pages read exactly one module: `src/server/public-profile.ts`. It is the only code allowed to
-turn a profile into something a browser sees, and it selects columns, never rows — a public route has
-no path to `email`, `phone`, `address`, `emergency_contact`, `notes`, `password_hash`,
-`employee_code`, or any credential column, because those columns are not in its `select`. The probes
-assert this on the serialised DTO, not on the file (`scripts/_qa_security_probes.mts`).
+turn a profile into something a browser sees, and it selects columns, never rows. A public route has
+no path to `address`, `emergency_contact`, `notes`, `password_hash`, or any credential column, because
+those columns are not in its `select`. `employee_code`, `email` and `phone` are selected but only
+survive the projection when the admin ticked the matching visibility switch; email and phone default
+to **off**. The probes assert this on the serialised DTO, not on the file
+(`scripts/_qa_security_probes.mts`).
 
 ## 6. Tokens: QR credentials and share links
 
@@ -122,6 +125,15 @@ revoked or regenerated credential stops working immediately, and the old `payloa
 `revoked` rather than `unknown` so the scanner can say why. Share tokens are resolved per request the
 same way, so revoke is effective without a cache flush.
 
+**Attendance confirmation.** A scan is a read. `resolveScanAction` resolves the credential and returns
+an employee view without writing attendance; the centred dialog then posts the original payload and
+the explicitly selected `check_in` or `check_out`. `recordScanAction` calls `requireAdmin()` again,
+re-resolves the credential (a revoke between scan and approval wins), rejects any action value outside
+that enum, and only then calls the atomic `markCheckIn` / `markCheckOut`. The unique
+`(employee_id, work_date)` session index is the final duplicate guard, so two approvals racing on one
+card cannot create two check-ins. The mode never changes on its own, and no code path records on scan
+alone.
+
 **Revocation semantics that exist** (each audited): `profile.published` reuses a live link,
 `profile.unpublished` keeps the link but stops it resolving, `profile.link_revoked` kills the address
 and the sealed copy, `profile.link_regenerated` retires the old address and mints a new one
@@ -136,6 +148,26 @@ line or audit detail.
 > does nothing to a person with the address, and it is not the reason these pages are private. The
 > reason is a 256-bit unguessable token plus, optionally, a passphrase. Treat a shared address as a
 > password: it can be copied, forwarded, and screenshotted.
+
+## 6b. Readable employee addresses (`/employee/<slug>`)
+
+A slug is a **name, not a secret**. It grants nothing on its own: every request resolves the slug to
+an employee and then re-applies the same published, active and not-password-protected gate as the
+token route. Consequences that are deliberate:
+
+- The open directory (`/`) lists only active, published, listed, password-free profiles. A slug that
+  is not listed is still open if the profile is published — the directory is a listing, not the
+  authorisation.
+- A profile with a gate password is never served at a slug; its only entrance is `/p/<token>` plus the
+  passphrase cookie, so the readable path cannot become a way around the gate.
+- Deactivating an employee unpublishes and unlists the profile; the slug route additionally requires
+  `employees.status = 'active'`, so an older published row cannot keep serving a retired person.
+- Slugs are unique across active **and retired** rows. A rename retires the old row, inserts the new
+  one, and `/employee/<old>` redirects to the current address; the old address is never reissued to a
+  different person. The rotate path retires before inserting because the partial unique index allows
+  one active slug per employee, and restores the old row if no insert succeeds.
+- Slug input is matched with a parameterised equality query; it is never interpolated into SQL or a
+  filesystem path. Output is rendered by React, so a crafted name cannot inject markup.
 
 ## 7. Optional passphrase gates
 
@@ -213,8 +245,8 @@ path, if the trade stops being acceptable: keep the rail state in a cookie inste
   literal in `src/app/layout.tsx`.
 - CSV export prefixes a field that begins with `=`, `+`, `-`, `@`, tab or newline, so a name typed by
   an employee cannot become a formula in whoever opens the file.
-- PDF (pdf-lib) and XLSX (exceljs) embed text as data, not markup; brand assets are the supplied SVG
-  files, read and embedded as-is.
+- PDF (pdfkit + svg-to-pdfkit) and XLSX (exceljs) embed text as data, not markup; brand assets are the
+  supplied SVG files, read and embedded as-is.
 - **Photograph fetching is the one outbound call the app makes** (`src/server/exports/photo.ts`), and
   it is written as an SSRF-prone surface should be: `https:` only, no userinfo, no explicit port, no
   `localhost`, every DNS answer must be a public unicast address (loopback, RFC1918, link-local,
@@ -226,12 +258,13 @@ path, if the trade stops being acceptable: keep the rail state in a cookie inste
 ## 11. Testing: what is proven, and what is not
 
 Proven by a harness that asks the running app over HTTP, not by reading code
-(`scripts/_qa_security_probes.mts`, 160 assertions measured on the last run, non-zero exit on any
-failure): valid, forged,
-expired, tampered, ghost-admin and stale-version cookies; every admin read reached anonymously and
-with a forged seal; header presence and values including HSTS behind a TLS-signal; hostile path and
-query parameters; retired employees absent from directory listings and search; DTO column privacy;
-token entropy, hash and seal round-trips; 200 freshly issued credentials all unique; a profile token
+(`scripts/_qa_security_probes.mts` and the public-page suites, non-zero exit on any failure): valid,
+forged, expired, tampered, ghost-admin and stale-version cookies; every admin read reached
+anonymously and with a forged seal; header presence and values including HSTS behind a TLS-signal;
+hostile path and query parameters; retired employees absent from directory listings and search;
+DTO column privacy (approved fields present, unapproved email/phone absent, employee code only when
+approved); the readable slug route applying the same published/active/no-password gate; token
+entropy, hash and seal round-trips; 200 freshly issued credentials all unique; a profile token
 presented to the attendance resolver; publish/unpublish/republish/revoke round-trips; directory
 disable/enable round-trips; gate passphrase behaviour; and the absence of any credential material,
 env-var value or password hash in page output or `audit_entries.details`.

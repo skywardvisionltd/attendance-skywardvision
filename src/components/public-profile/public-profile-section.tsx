@@ -8,7 +8,6 @@ import {
   ProfileLinkActions,
 } from "@/components/public-profile/profile-actions";
 import {
-  ProfileDetailsForm,
   ProfilePasswordForm,
   ProfileVisibilityForm,
 } from "@/components/public-profile/profile-forms";
@@ -35,10 +34,13 @@ const noLink: ShareLinkView = { state: "none", url: null, issuedAt: null };
 export function PublicProfileSection({
   profile,
   employee,
+  publicAddress,
   timeZone,
 }: {
   profile: ProfileAdminView | null;
   employee: { id: string; fullName: string; status: "active" | "inactive" };
+  /** The readable `/employee/<slug>` address, already absolute. */
+  publicAddress: string | null;
   timeZone: string;
 }) {
   const facts = {
@@ -51,7 +53,7 @@ export function PublicProfileSection({
   return (
     <div className="flex flex-col gap-4">
       <SectionHeading
-        description="The profile an employee can be given out as a link. Nothing here changes the internal record, and contact details are never part of it."
+        description="The profile an employee can be given out as a link. Contact details stay hidden unless this page's visibility switches approve them."
         title="Public profile"
       />
 
@@ -74,6 +76,18 @@ export function PublicProfileSection({
           />
           <ProfileLinkActions facts={facts} />
 
+          {publicAddress ? (
+            <div className="rounded-[8px] border border-line bg-canvas px-3 py-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-soft">
+                Readable address
+              </p>
+              <p className="numeric mt-1 break-all text-xs font-medium text-navy">{publicAddress}</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-faint">
+                Works while this profile is published — it needs no share link or password.
+              </p>
+            </div>
+          ) : null}
+
           {!profile ? (
             <p className="text-xs leading-relaxed text-ink-faint">
               Nothing is stored for this person yet — saving any form below creates the profile.
@@ -92,21 +106,6 @@ export function PublicProfileSection({
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader
-            description="Biography, skills and links, kept separate from the employee record."
-            title="Profile text"
-          />
-          <ProfileDetailsForm
-            employeeId={employee.id}
-            profile={{
-              biography: profile?.biography ?? null,
-              links: profile?.links ?? [],
-              skills: profile?.skills ?? [],
-            }}
-          />
-        </Card>
-
-        <Card>
-          <CardHeader
             description="A field is public only when its box is ticked and this form is saved."
             title="What visitors see"
           />
@@ -115,9 +114,7 @@ export function PublicProfileSection({
             visibility={profile?.visibility ?? DEFAULT_PROFILE_VISIBILITY}
           />
         </Card>
-      </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader
             description="Whether this person appears on the company directory page, and whether their printed card carries the profile code."
@@ -130,7 +127,9 @@ export function PublicProfileSection({
             directoryListing={profile?.directoryListing ?? false}
           />
         </Card>
+      </div>
 
+      <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader
             description="A gate for this one link. Changing it signs out visitors who already opened the page."

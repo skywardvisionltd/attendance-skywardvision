@@ -7,14 +7,16 @@ with a QR credential.
 ## What it does
 
 - Admin dashboard: employee records, departments, live attendance, reports and exports.
-- Per-employee QR credential behind the scanner's check-in / check-out flow.
-- Unlisted public employee profile at `/p/[token]`, with an approved attendance summary the visitor
-  can open and download.
-- Revocable public employee directory at `/directory/[token]`: cards, search, department filters and
-  links through to profiles.
+- Per-employee QR credential behind the scanner's check-in / check-out flow. Check-in and check-out
+  are two explicitly selected modes, and a scan opens a confirmation the administrator approves.
+- Readable public employee profile at `/employee/[slug]`, with an approved attendance summary the
+  visitor can open and download; the unlisted `/p/[token]` address still works alongside it.
+- Public employee directory at `/`: cards with photograph, name, employee code, designation and
+  department, search and department filters, each card opening the person's readable profile. The
+  revocable `/directory/[token]` address remains for private or password-gated sharing.
 - Branded CR80 employee cards and profile documents, on screen and as PDFs.
 - An audit trail of every action that changed a credential, an attendance fact or a publication.
-- No marketing landing page: `/` goes to login when signed out, dashboard when signed in.
+- `/` is the employee directory, not a marketing page; admins reach the dashboard from the header.
 
 Explicitly out of scope: leave, payroll, loans, expenses, recruitment, performance, any HRMS
 expansion. No email/OTP/verification/magic-link flows — admin auth is password-based with secure
@@ -42,7 +44,8 @@ Time is stored UTC and rendered in the company timezone (`company_settings.timez
 | `attendance_events` | Immutable check-in / check-out history, UTC, linked to the session, credential and admin behind it. |
 | `audit_entries` | Who did what to which record, with a reason where one applies. Never contains a secret. |
 | `share_tokens` | Issued public links (profile or directory), sealed the same way credentials are; live while unrevoked. |
-| `employee_public_profiles` | Approved biography/skills/links, the per-field visibility map, publication state, directory opt-in, card QR choice, optional gate password, active link. |
+| `employee_public_profiles` | The per-field visibility map (`displayName`, `photograph`, `employeeCode`, `designation`, `department`, `email`, `phone`, `attendance`), publication state, directory opt-in, card QR choice, optional gate password, active link. The old free-text columns remain in the table, unread and unwritten. |
+| `employee_slugs` | Name-based readable address per employee: one active slug, retired slugs kept so an old link redirects to the current one. |
 | `directory_settings` | Singleton: the directory switch, its link, password and description. |
 
 `docs/database-schema.md` documents every column, index and migration.
@@ -137,6 +140,26 @@ The completion module for Phase 4, not a fifth product area.
   round. `docs/testing-checklist.md` lists every suite and its latest result.
 - `docs/deployment.md` is the procedure, with the build and cold-request numbers measured locally —
   the application is prepared for deployment and has **not** been published.
+
+### Improvement pass — open directory, scanner confirmation, readable profiles, cards · done
+
+- `/` is the public employee directory; `/employee/[slug]` is the readable profile. Active employees
+  are given a unique name-based slug, published and listed when they are created or reactivated; a
+  rename rotates the slug and keeps the old address redirecting. Deactivation unpublishes and
+  unlists. Password-protected profiles stay off the open directory and the slug route.
+- The public profile shows only approved fields: photograph, name, employee code, designation,
+  department, approved email/phone and an optional aggregate attendance summary. The free-text
+  biography, skills and links sections were removed from every surface and admin form.
+- The scanner has explicit CHECK-IN and CHECK-OUT tabs. A scan never writes anything: it opens a
+  centred confirmation with the employee's photograph, details and current state, and only the
+  APPROVE button for the selected mode can record. The server validates the QR credential and the
+  requested action again, and the schema still refuses a duplicate check-in or an unpaired check-out.
+- The digital card and CR80 PDF put a larger, centred logo in the header, drop the employment-status
+  pill (it stays in the admin record), centre the code plate, and size the plate from the space the
+  name and fields actually leave, so a long name or designation cannot overlap it.
+- Schema: `0007_cold_galactus.sql` adds `employee_slugs`, backfills a slug for every existing
+  employee, gives active employees a published+listed profile, and opens the directory. Additive;
+  no employee, attendance or profile row was deleted.
 
 ### Phase 5 — not planned
 

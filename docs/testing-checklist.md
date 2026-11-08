@@ -9,6 +9,10 @@ for that change?".
 production build on `:3112` for the timings in §7 of [`deployment.md`](deployment.md) and a repeat of
 the security probes. Nothing was published to any public origin.
 
+The improvement pass on the same day re-ran every suite below and all passed. Those reruns were
+watched in the terminal rather than archived, so the times and counts quoted here come from the last
+saved run earlier the same day, and the linked `.qa/` log is that saved copy.
+
 Related: [`security-guidelines.md`](security-guidelines.md) · [`audit-logging.md`](audit-logging.md) ·
 [`deployment.md`](deployment.md) · [`phase-roadmap.md`](phase-roadmap.md)
 
@@ -48,8 +52,8 @@ Two rules that exist because breaking them produced false failures, not real one
 
 | Suite | Proves | Last result |
 | --- | --- | --- |
-| `_qa_public_pages` | visibility matrix, the allowlist DTO, gates, revocation, `noindex`, the summary periods, and that an employee code, email or phone cannot reach a public page | PASS 70 s |
-| `_qa_admin_screens` | the admin side: roster, profile editor, directory controls and the addresses only ever rendered into the admin's own page | PASS 51 s |
+| `_qa_public_pages` | visibility matrix, the allowlist DTO, gates, revocation, `noindex`, the summary periods, the readable `/employee/<slug>` address and its gate, and that an employee code, email or phone cannot reach a public page without approval | PASS 70 s |
+| `_qa_admin_screens` | the admin side: roster, profile editor, directory controls, the addresses only ever rendered into the admin's own page, and a teardown that hands the borrowed profile and directory back | PASS 51 s |
 | `_qa_phase4_docs` | the four printed artefacts, unpacked from the PDF bytes: text, geometry, and that no internal identifier is printed | PASS 39 s |
 | `_qa_phase5_audit` | `/dashboard/audit-logs`: stats, table, detail, every filter, pagination, the audited CSV export and the mobile cards | PASS 24 s |
 
@@ -79,8 +83,8 @@ directory, injection in paths and query strings, and no credential material in a
 | --- | --- | --- |
 | Types | `npm run typecheck` | 0 errors |
 | Lint | `npm run lint` | silent, 0 warnings |
-| Production build | `npm run build` | succeeds in 1 m 26 s, 32 route entries (`.qa/build-final.log`) |
-| Boots in production mode | `npm run start -- -p 3112` | `Ready in 1127ms`, every surface above answers 200 |
+| Production build | `npm run build` | succeeds, 36 route entries (improvement pass) |
+| Boots in production mode | `npm run start -- -p 3112` | `Ready in 594ms`; the security probes pass against the production build |
 
 ## 7. Re-run keyed to what changed
 

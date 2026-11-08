@@ -4,6 +4,7 @@ import { getDb } from "@/db/client";
 import { departments, employeePublicProfiles, employees } from "@/db/schema";
 import { hasShareAccess, shareEpoch, shareRef } from "@/lib/share-access";
 import { publicBaseUrl, profileUrl } from "@/lib/public-url";
+import { ensureEmployeeSlug } from "@/server/slugs";
 import {
   createShareToken,
   findLiveShareToken,
@@ -16,7 +17,6 @@ import { recordAudit } from "@/server/audit";
 import { hashPassword } from "@/lib/password";
 import {
   DEFAULT_PROFILE_VISIBILITY,
-  profileLinksSchema,
   profileVisibilitySchema,
   PUBLIC_PROFILE_FIELDS,
   type PublicProfileField,
@@ -31,9 +31,6 @@ export type ProfileAdminView = {
   profileId: string;
   employeeId: string;
   status: ProfileStatus;
-  biography: string | null;
-  skills: string[];
-  links: { label: string; url: string }[];
   visibility: Record<PublicProfileField, boolean>;
   directoryListing: boolean;
   cardProfileQr: boolean;
@@ -57,11 +54,6 @@ export function normaliseVisibility(stored: unknown): Record<PublicProfileField,
   const parsed = profileVisibilitySchema.safeParse(stored);
   // Anything unreadable falls back to the shipped defaults, never to "all visible".
   return parsed.success ? { ...DEFAULT_PROFILE_VISIBILITY, ...parsed.data } : { ...DEFAULT_PROFILE_VISIBILITY };
-}
-
-function normaliseLinks(stored: unknown): { label: string; url: string }[] {
-  const parsed = profileLinksSchema.safeParse(stored);
-  return parsed.success ? parsed.data : [];
 }
 
 /**
@@ -137,9 +129,6 @@ function buildProfileAdminView(
     profileId: row.id,
     employeeId: row.employeeId,
     status: row.status,
-    biography: row.biography,
-    skills: row.skills,
-    links: normaliseLinks(row.links),
     visibility: normaliseVisibility(row.visibility),
     directoryListing: row.directoryListing,
     cardProfileQr: row.cardProfileQr,
@@ -225,45 +214,6 @@ export async function listProfileAdminViews(): Promise<ProfileRosterRow[]> {
     departmentName: row.departmentName,
     photoUrl: row.photoUrl,
   }));
-}
-
-export type ProfileDetailsInput = {
-  biography: string | null;
-  skills: string[];
-  links: { label: string; url: string }[];
-};
-
-export async function saveProfileDetails(
-  employeeId: string,
-  adminId: string,
-  details: ProfileDetailsInput,
-): Promise<void> {
-  const row = await ensureProfile(employeeId);
-
-  await getDb()
-    .update(employeePublicProfiles)
-    .set({
-      biography: details.biography,
-      skills: details.skills,
-      links: details.links,
-      updatedAt: new Date(),
-    })
-    .where(eq(employeePublicProfiles.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.updated",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: "Public profile details saved.",
-    details: {
-      employeeId,
-      biography: details.biography !== null,
-      skills: details.skills.length,
-      links: details.links.length,
-    },
-  });
 }
 
 export async function saveProfileVisibility(
@@ -525,6 +475,29 @@ export async function setCardProfileQr(
       : "Public profile QR removed from this employee's card.",
     details: { employeeId, enabled },
   });
+}
+
+/**
+ * New active employees belong on the public side from the moment they exist: they get a readable
+ * address, a published profile and a directory listing. The directory itself still decides what a
+ * visitor sees from the visibility switches, and an admin can take any of this back afterwards.
+ */
+export async function listEmployeePublicly(
+  employeeId: string,
+  fullName: string,
+  adminId: string,
+): Promise<void> {
+  await ensureEmployeeSlug(employeeId, fullName);
+
+  const row = await getProfileByEmployeeId(employeeId);
+  if (!row || row.status !== "published") {
+    await publishProfile(employeeId, adminId);
+  }
+
+  const current = await getProfileByEmployeeId(employeeId);
+  if (!current?.directoryListing) {
+    await setDirectoryListing(employeeId, adminId, true);
+  }
 }
 
 /**

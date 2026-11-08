@@ -285,16 +285,24 @@ const published = await getDb()
     id: employeePublicProfiles.id,
     employeeId: employeePublicProfiles.employeeId,
     tokenId: employeePublicProfiles.activeTokenId,
+    visibility: employeePublicProfiles.visibility,
   })
   .from(employeePublicProfiles)
   .where(eq(employeePublicProfiles.status, "published"));
 
 for (const row of published) {
   const view = await publicProfile.readPublicProfile(row.id);
+  const visibility = profiles.normaliseVisibility(row.visibility);
   const serialised = JSON.stringify(view ?? null);
+  // employeeCode, email and phone are approvable fields; each is allowed through only when the
+  // stored visibility says so. Columns the DTO must never carry at all are listed separately.
   expect(
     `profile ${row.id.slice(0, 8)} DTO carries no private column`,
-    !/"(email|phone|employeeCode|passwordHash|address|emergencyContact|notes|tokenHash)"/i.test(serialised),
+    view !== null &&
+      (visibility.employeeCode || view.employeeCode === null) &&
+      (visibility.email || view.email === null) &&
+      (visibility.phone || view.phone === null) &&
+      !/"(passwordHash|address|emergencyContact|notes|tokenHash)"/i.test(serialised),
     serialised.slice(0, 140),
   );
 }
@@ -393,7 +401,9 @@ if (published[0]?.tokenId) {
     .where(eq(employees.id, employeeId))
     .limit(1);
   const view = await publicProfile.readPublicProfile(published[0].id);
-  const words = [person?.fullName ?? "", view?.biography?.slice(0, 24) ?? "", ...(view?.skills ?? []).slice(0, 2)];
+  const words = [person?.fullName ?? "", view?.employeeCode ?? "", view?.designation ?? ""].filter(
+    (word) => word.length > 2,
+  );
 
   const beforeOpen = await read(`/p/${token}`, {});
   expect(

@@ -23,9 +23,6 @@ export type ProfileDocument = {
   photograph: Photograph | null;
   name: string;
   fields: ProfileField[];
-  biography: string | null;
-  skills: string[];
-  links: { label: string; url: string }[];
   summary: { caption: string; figures: ProfileField[] } | null;
   generatedOn: string;
   note: string;
@@ -181,78 +178,6 @@ function fieldRows(ctx: Ctx, rows: ProfileField[]) {
   ctx.y += 12;
 }
 
-function paragraph(ctx: Ctx, body: string) {
-  const { pdf } = ctx;
-  pdf.font("Helvetica").fontSize(9.5).fillColor(PALETTE.ink);
-  const height = pdf.heightOfString(t(body), { width: CONTENT, lineGap: 2.5 });
-  ensureSpace(ctx, height + 4);
-  pdf.text(t(body), MARGIN.left, ctx.y, { width: CONTENT, lineGap: 2.5 });
-  ctx.y += height + 16;
-}
-
-function chipRows(ctx: Ctx, items: string[]) {
-  const { pdf } = ctx;
-  pdf.font("Helvetica-Bold").fontSize(8.5);
-
-  const rows: { label: string; width: number }[][] = [];
-  let row: { label: string; width: number }[] = [];
-  let used = 0;
-
-  for (const label of items) {
-    const width = pdf.widthOfString(t(label)) + 16;
-    if (used + width > CONTENT && row.length > 0) {
-      rows.push(row);
-      row = [];
-      used = 0;
-    }
-    row.push({ label, width });
-    used += width + 6;
-  }
-  if (row.length > 0) rows.push(row);
-
-  for (const line of rows) {
-    ensureSpace(ctx, 17);
-    let x = MARGIN.left;
-    for (const chip of line) {
-      pdf.roundedRect(x, ctx.y, chip.width, 15, 7.5).fill(PALETTE.cyanTint);
-      pdf
-        .font("Helvetica-Bold")
-        .fontSize(8.5)
-        .fillColor(PALETTE.cyanDeep)
-        .text(t(chip.label), x + 8, ctx.y + 4, { width: chip.width - 16, lineBreak: false });
-      x += chip.width + 6;
-    }
-    ctx.y += 15 + 8;
-  }
-  ctx.y += 8;
-}
-
-function linkRows(ctx: Ctx, links: { label: string; url: string }[]) {
-  const { pdf } = ctx;
-
-  for (const link of links) {
-    ensureSpace(ctx, 22);
-    pdf
-      .font("Helvetica-Bold")
-      .fontSize(9)
-      .fillColor(PALETTE.navy)
-      .text(t(link.label), MARGIN.left, ctx.y, { width: 130, lineBreak: false, ellipsis: true });
-    pdf
-      .font("Helvetica")
-      .fontSize(8.5)
-      .fillColor(PALETTE.cyanDeep)
-      .text(t(link.url), MARGIN.left + 140, ctx.y + 0.4, {
-        width: CONTENT - 140,
-        lineBreak: false,
-        ellipsis: true,
-        link: /^https?:\/\//i.test(link.url) ? link.url : undefined,
-      });
-    ctx.y += 19;
-    hairline(ctx);
-  }
-  ctx.y += 12;
-}
-
 function summaryBlock(ctx: Ctx) {
   const { pdf, page } = ctx;
   const summary = page.summary;
@@ -343,21 +268,6 @@ export function profilePdf(page: ProfileDocument): Promise<Buffer> {
   if (page.fields.length) {
     sectionLabel(ctx, page.scope === "internal" ? "Record details" : "Shared details");
     fieldRows(ctx, page.fields);
-  }
-
-  if (page.biography) {
-    sectionLabel(ctx, "About");
-    paragraph(ctx, page.biography);
-  }
-
-  if (page.skills.length) {
-    sectionLabel(ctx, "Skills");
-    chipRows(ctx, page.skills);
-  }
-
-  if (page.links.length) {
-    sectionLabel(ctx, "Links");
-    linkRows(ctx, page.links);
   }
 
   summaryBlock(ctx);

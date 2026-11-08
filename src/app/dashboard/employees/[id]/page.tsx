@@ -22,6 +22,8 @@ import {
 import { getEmployee, getSettings, listEmployeeSessions } from "@/server/queries";
 import { getQrCredentialView } from "@/server/qr";
 import { peekProfileAdminView } from "@/server/profiles";
+import { activeEmployeeSlug } from "@/server/slugs";
+import { employeeUrl, publicBaseUrl } from "@/lib/public-url";
 import { readParam, type RawParams } from "@/lib/search-params";
 
 export const metadata = { title: "Employee profile — Skyward Vision" };
@@ -58,6 +60,8 @@ export default async function EmployeeDetailPage(props: {
   const created = readParam(raw, "created") === "1";
   const credential = await getQrCredentialView(employee.id);
   const profile = await peekProfileAdminView(employee.id);
+  const slug = await activeEmployeeSlug(employee.id);
+  const publicAddress = slug ? employeeUrl(await publicBaseUrl(), slug) : null;
   const historyFrom = companyDayOf(settings.timezone, historyStart);
 
   return (
@@ -241,6 +245,7 @@ export default async function EmployeeDetailPage(props: {
             status: employee.status,
           }}
           profile={profile}
+          publicAddress={publicAddress}
           timeZone={settings.timezone}
         />
       </div>

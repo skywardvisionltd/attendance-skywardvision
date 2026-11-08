@@ -172,6 +172,31 @@ export const employees = pgTable(
 );
 
 /**
+ * Every public address a person has ever had, keyed by the slug itself. A row retires — it is never
+ * deleted — so an old shared `/employee/...` address can still find the person it belonged to and
+ * be forwarded to their current one. One slug is active (`retired_at` null) per employee at a time.
+ */
+export const employeeSlugs = pgTable(
+  "employee_slugs",
+  {
+    slug: text("slug").primaryKey(),
+    employeeId: uuid("employee_id")
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    retiredAt: timestamp("retired_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    index("employee_slugs_employee_idx").on(table.employeeId),
+    uniqueIndex("employee_slugs_one_active_per_employee")
+      .on(table.employeeId)
+      .where(sql`${table.retiredAt} is null`),
+  ],
+);
+
+/**
  * Rotable credential backing each employee's QR code; a row is live while `revokedAt` is null.
  * The scanned secret is never stored in the clear: `tokenHash` is the lookup verifier and the
  * token itself is only kept sealed under `QR_CREDENTIAL_KEY`, so the same QR can be redrawn.

@@ -20,6 +20,7 @@ const { asc, eq, gt } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
 const { admins, attendanceSessions, auditEntries, employees } = await import("@/db/schema");
 const profiles = await import("@/server/profiles");
+const { capturePublicState, restorePublicState } = await import("./_qa_state");
 const { DEFAULT_PROFILE_VISIBILITY } = await import("@/server/validation");
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -57,8 +58,9 @@ const sessionValue = (() => {
   return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
 })();
 
-// Start from a known state: no text, default visibility, no live link.
-await profiles.saveProfileDetails(subject.id, admin.id, { biography: null, skills: [], links: [] });
+const initialState = await capturePublicState(subject.id);
+
+// Start from a known state: default visibility, no live link.
 await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);
 const before = await profiles.peekProfileAdminView(subject.id);
 // Revoking a link also stamps the profile `revoked`, so unpublish has to come second to land on a
@@ -171,23 +173,6 @@ async function click(text: string, inDialog = false): Promise<string> {
   })()`);
 }
 
-async function type(fieldId: string, value: string): Promise<string> {
-  return pageScript<string>(`(() => {
-    const el = document.getElementById(${JSON.stringify(fieldId)});
-    if (!el) return "field missing";
-    el.value = ${JSON.stringify(value)};
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    return String(el.value.length);
-  })()`);
-}
-
-async function readField(fieldId: string): Promise<string> {
-  return pageScript<string>(`(() => {
-    const el = document.getElementById(${JSON.stringify(fieldId)});
-    return el ? String(el.value ?? "") : "field missing";
-  })()`);
-}
-
 async function readChecked(fieldId: string): Promise<boolean | null> {
   return pageScript<boolean | null>(`(() => {
     const el = document.getElementById(${JSON.stringify(fieldId)});
@@ -251,23 +236,9 @@ await command("Network.setCookie", {
   path: "/",
 });
 
-// ---------------------------------------------------------------- the text form
-
-await goto(recordUrl);
-
-const biography = "Clicked through the browser: this text was saved by the profile form itself.";
-expect("typing into About reaches the field", (await type(`biography-${subject.id}`, biography)) === String(biography.length));
-expect("the field holds what was typed", (await readField(`biography-${subject.id}`)) === biography);
-expect("the save button is clicked", (await click("Save profile text")) === "clicked");
-await sleep(1800);
-
-await goto(recordUrl);
-expect("the About text survived a reload", (await readField(`biography-${subject.id}`)) === biography);
-
-const afterText = await profiles.peekProfileAdminView(subject.id);
-expect("the server reads the same About text", afterText?.biography === biography);
-
 // ---------------------------------------------------------------- the visibility form
+
+await goto(recordUrl);
 
 const attendanceBox = `visibility-${subject.id}-attendance`;
 expect("the attendance box starts unticked", (await readChecked(attendanceBox)) === false);
@@ -326,19 +297,21 @@ const rows = await getDb()
 
 const fresh = rows.filter((row) => (row.details as { employeeId?: string } | null)?.employeeId === subject.id);
 const seen = new Set(fresh.map((row) => row.action));
-for (const action of ["profile.updated", "profile.visibility_changed", "profile.published", "profile.link_revoked"]) {
+for (const action of ["profile.visibility_changed", "profile.published", "profile.link_revoked"]) {
   expect(`the audit trail records ${action}`, seen.has(action));
 }
+const shareSecret = new URL(sharedUrl).pathname.split("/").pop() ?? "no-secret";
 expect(
-  "no audit row repeats the biography or a share token",
-  !fresh.some((row) => JSON.stringify([row.details, row.summary]).includes(biography)),
+  "no audit row repeats the share token",
+  !fresh.some((row) => JSON.stringify([row.details, row.summary]).includes(shareSecret)),
 );
 
 // ---------------------------------------------------------------- teardown
 
-await profiles.saveProfileDetails(subject.id, admin.id, { biography: null, skills: [], links: [] });
-await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);
-await profiles.revokeProfileLink(subject.id, admin.id);
+// The suite deliberately revoked a real profile through the UI; the helper republishes it and
+// reports the new address rather than leaving the person's public page closed.
+const notes = await restorePublicState(initialState, admin.id);
+for (const note of notes) console.log(`  note: ${note}`);
 
 chrome.kill();
 socket.close();

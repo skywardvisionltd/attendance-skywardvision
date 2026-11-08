@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { LoadingState } from "@/components/ui/states";
 import { markAttendanceAction, type MarkState } from "@/server/actions/attendance";
+import type { ScanMode } from "@/components/scanner/scan-confirmation";
 
 type Hit = {
   id: string;
@@ -24,7 +25,7 @@ type Hit = {
  * through the same server action as a scan, so the work date, the clock and the duplicate rules
  * are decided identically — the difference is only how the employee is chosen.
  */
-export function ManualSearch() {
+export function ManualSearch({ mode }: { mode: ScanMode }) {
   const [term, setTerm] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -69,12 +70,12 @@ export function ManualSearch() {
     }, 250);
   };
 
-  const mark = (employeeId: string, action: "check_in" | "check_out") => {
+  const mark = (employeeId: string) => {
     setNotice(null);
     startTransition(async () => {
       const data = new FormData();
       data.set("employeeId", employeeId);
-      data.set("action", action);
+      data.set("action", mode);
       setNotice(await markAttendanceAction({ ok: false }, data));
     });
   };
@@ -86,8 +87,9 @@ export function ManualSearch() {
         <h2 className="text-[15px] font-semibold text-navy">Manual fallback</h2>
       </div>
       <p className="text-xs leading-relaxed text-ink-soft">
-        When the camera is unavailable, search the roster and mark the same check-in or check-out by
-        hand. The record is stamped by the server exactly as a scan would be.
+        When the camera is unavailable, search the roster and record the action selected above
+        ({mode === "check_in" ? "check-in" : "check-out"}) by hand. The record is stamped by the
+        server exactly as a scan would be.
       </p>
 
       <label className="sr-only" htmlFor="manual-search">
@@ -137,26 +139,19 @@ export function ManualSearch() {
               </p>
             </div>
             {employee.status === "inactive" ? <StatusBadge active={false} /> : null}
-            <div className="flex items-center gap-2">
-              <Button
-                disabled={pending || employee.status === "inactive"}
-                onClick={() => mark(employee.id, "check_in")}
-                size="sm"
-                variant="secondary"
-              >
+            <Button
+              disabled={pending || employee.status === "inactive"}
+              onClick={() => mark(employee.id)}
+              size="sm"
+              variant="secondary"
+            >
+              {mode === "check_in" ? (
                 <LogIn className="size-4" aria-hidden />
-                Check in
-              </Button>
-              <Button
-                disabled={pending || employee.status === "inactive"}
-                onClick={() => mark(employee.id, "check_out")}
-                size="sm"
-                variant="secondary"
-              >
+              ) : (
                 <LogOut className="size-4" aria-hidden />
-                Check out
-              </Button>
-            </div>
+              )}
+              {mode === "check_in" ? "Check in" : "Check out"}
+            </Button>
           </li>
         ))}
       </ul>

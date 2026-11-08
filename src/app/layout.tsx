@@ -33,7 +33,17 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           }}
         />
       </head>
-      <body className="min-h-full flex flex-col">{children}</body>
+      {/*
+       * Browser extensions (ColorZilla's `cz-shortcut-listen`, password managers and the like) add
+       * attributes to <body> before React hydrates. That is outside the app's control, so suppress
+       * the attribute warning here only; children are still checked normally.
+       */}
+      <body
+        className="min-h-full flex flex-col"
+        suppressHydrationWarning
+      >
+        {children}
+      </body>
     </html>
   );
 }

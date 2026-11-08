@@ -22,7 +22,7 @@ export default async function ScannerPage() {
           </ButtonLink>
         }
         breadcrumbs={[{ href: "/dashboard", label: "Dashboard" }, { label: "QR scanner" }]}
-        description={`Operated by the administrator. A scanned credential resolves to one employee, and nothing is recorded until the action is confirmed here. Times and work dates use ${settings.companyName}'s timezone (${settings.timezone}).`}
+        description={`Operated by the administrator. Choose CHECK-IN or CHECK-OUT before scanning: the selected tab decides the action. A scanned credential then opens a confirmation with the employee's details, and nothing is recorded until you approve it. Times and work dates use ${settings.companyName}'s timezone (${settings.timezone}).`}
         title="QR scanner"
       />
 

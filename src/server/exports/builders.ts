@@ -52,7 +52,6 @@ export async function buildCardDocument(employeeId: string): Promise<CardDocumen
     designation: employee.designation,
     department: employee.departmentName,
     hireDate: formatCalendarDate(employee.hireDate),
-    status: employee.status,
     issuedOn: credential.issuedAt ? formatDay(credential.issuedAt, settings.timezone) : null,
     photograph,
     attendanceQr: attendanceQr ? Buffer.from(attendanceQr) : null,
@@ -105,9 +104,6 @@ export async function buildProfileDocument(employeeId: string): Promise<ProfileD
     photograph: await readPhotograph(employee.photoUrl),
     generatedOn: formatInstant(now, settings.timezone),
     fields: internalFields(employee, profile, settings),
-    biography: profile?.biography ?? null,
-    skills: profile?.skills ?? [],
-    links: profile?.links ?? [],
     summary: { caption: summaryCaption("all", summary), figures: summaryFigures(summary) },
   };
 }
@@ -150,12 +146,12 @@ export async function buildPublicProfileDocument(
     photograph: await readPhotograph(profile.photograph),
     generatedOn: formatInstant(now, settings.timezone),
     fields: [
+      { label: "Employee code", value: profile.employeeCode ?? BLANK },
       { label: "Designation", value: profile.designation ?? BLANK },
       { label: "Department", value: profile.department ?? BLANK },
+      { label: "Email", value: profile.email ?? BLANK },
+      { label: "Phone", value: profile.phone ?? BLANK },
     ].filter((field) => field.value !== BLANK),
-    biography: profile.biography,
-    skills: profile.skills,
-    links: profile.links,
     summary: null,
   };
 }
@@ -184,9 +180,6 @@ export async function buildPublicSummaryDocument(
     photograph: await readPhotograph(profile.photograph),
     generatedOn: formatInstant(now, settings.timezone),
     fields: [],
-    biography: null,
-    skills: [],
-    links: [],
     summary: { caption: summaryCaption(period, summary), figures: summaryFigures(summary) },
   };
 }

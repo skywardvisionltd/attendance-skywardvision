@@ -34,12 +34,6 @@ const [subject] = await getDb()
   .where(eq(employees.status, "active"));
 console.log(`subject ${subject.name}`);
 
-await profiles.saveProfileDetails(subject.id, admin.id, {
-  biography:
-    "Keeps the front desk running, signs for parcels nobody else will claim, and remembers every birthday in the building.",
-  links: [{ label: "Portfolio", url: "https://example.com/basam" }],
-  skills: ["Reception", "Scheduling", "Records"],
-});
 await profiles.saveProfileVisibility(subject.id, admin.id, {
   ...DEFAULT_PROFILE_VISIBILITY,
   attendance: true,
@@ -65,5 +59,4 @@ for (const [name, path] of routes) {
 
 await profiles.setCardProfileQr(subject.id, admin.id, false);
 await profiles.unpublishProfile(subject.id, admin.id);
-await profiles.saveProfileDetails(subject.id, admin.id, { biography: null, skills: [], links: [] });
 await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);

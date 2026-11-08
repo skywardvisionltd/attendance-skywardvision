@@ -74,9 +74,9 @@ try {
     photograph: true,
     designation: true,
     department: true,
-    biography: true,
-    skills: true,
-    links: true,
+    employeeCode: true,
+    email: true,
+    phone: true,
     attendance: true,
   });
   const profilePathValue = pathOf((await profiles.publishProfile(subject.id, admin.id)).url);

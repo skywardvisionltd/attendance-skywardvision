@@ -6,6 +6,8 @@ import {
   CameraOff,
   Flashlight,
   FlashlightOff,
+  LogIn,
+  LogOut,
   ScanLine,
   Search,
   SwitchCamera,
@@ -14,7 +16,7 @@ import {
 import jsQR from "jsqr";
 import { Button } from "@/components/ui/button";
 import { ManualSearch } from "@/components/scanner/manual-search";
-import { ScanConfirmation } from "@/components/scanner/scan-confirmation";
+import { ScanConfirmation, type ScanMode } from "@/components/scanner/scan-confirmation";
 import { resolveScanAction, type MarkState, type ScanState } from "@/server/actions/attendance";
 
 /**
@@ -82,6 +84,9 @@ function explanation(status: Status): { title: string; body: string } {
 }
 
 export function QrScanner() {
+  // The mode is the administrator's decision and stays put: a scan never changes it, and the
+  // confirmation dialog only ever offers the action belonging to the selected tab.
+  const [mode, setMode] = useState<ScanMode>("check_in");
   const [status, setStatus] = useState<Status>("idle");
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [cameras, setCameras] = useState(1);
@@ -251,9 +256,53 @@ export function QrScanner() {
   const identified = scan.kind === "valid" ? scan : null;
   const info = explanation(status);
   const previewLive = status === "scanning" || status === "paused";
+  const confirming = Boolean(identified && !outcome);
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="rounded-[14px] border border-line bg-surface p-1.5 shadow-card">
+        <div aria-label="Attendance action" className="grid grid-cols-2 gap-1.5" role="tablist">
+          {(["check_in", "check_out"] as const).map((value) => {
+            const active = mode === value;
+            return (
+              <button
+                aria-selected={active}
+                className={`flex flex-col items-center justify-center gap-1 rounded-[10px] px-3 py-2.5 transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                  active
+                    ? "bg-navy text-surface shadow-sm"
+                    : "text-ink-soft hover:bg-canvas hover:text-navy"
+                }`}
+                disabled={confirming}
+                key={value}
+                onClick={() => setMode(value)}
+                role="tab"
+                type="button"
+              >
+                <span className="flex items-center gap-2 text-[13px] font-semibold uppercase tracking-[0.08em]">
+                  {value === "check_in" ? (
+                    <LogIn className="size-4" aria-hidden />
+                  ) : (
+                    <LogOut className="size-4" aria-hidden />
+                  )}
+                  {value === "check_in" ? "Check-in" : "Check-out"}
+                </span>
+                <span
+                  className={`text-[10px] font-medium uppercase tracking-[0.1em] ${
+                    active ? "text-surface/70" : "text-ink-faint"
+                  }`}
+                >
+                  {value === "check_in" ? "Arrivals" : "Departures"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <p className="px-2 pb-0.5 pt-2 text-xs leading-relaxed text-ink-soft">
+          The selected tab decides what a scan records. It never switches on its own, and nothing is
+          written until you approve the confirmation.
+        </p>
+      </div>
+
       <div className="relative overflow-hidden rounded-[12px] border border-line bg-navy shadow-card">
         {/* A live camera feed has no captions; every state it can be in is spelled out below it. */}
         <video
@@ -356,6 +405,7 @@ export function QrScanner() {
 
       {status === "paused" && identified && !outcome ? (
         <ScanConfirmation
+          mode={mode}
           onCancel={rescan}
           onRecorded={setOutcome}
           payload={payload}
@@ -364,7 +414,12 @@ export function QrScanner() {
       ) : null}
 
       {outcome ? (
-        <ResultPanel outcome={outcome} onContinue={rescan} onReview={() => setOutcome(null)} />
+        <ResultPanel
+          mode={mode}
+          outcome={outcome}
+          onContinue={rescan}
+          onReview={() => setOutcome(null)}
+        />
       ) : null}
 
       <div className="flex flex-col gap-3">
@@ -372,9 +427,10 @@ export function QrScanner() {
           <Search className="mt-0.5 size-4 shrink-0" aria-hidden />
           A credential identifies the employee record behind the card, not the person holding the
           phone — that is why every mark needs the administrator&rsquo;s confirmation. If the camera
-          is unusable, search the roster below and mark the same check-in or check-out by hand.
+          is unusable, search the roster below; the manual fallback records the action selected
+          above.
         </p>
-        <ManualSearch />
+        <ManualSearch mode={mode} />
       </div>
     </div>
   );
@@ -382,10 +438,12 @@ export function QrScanner() {
 
 /** After a mark: who, what and exactly when, plus the way back to the preview. */
 function ResultPanel({
+  mode,
   outcome,
   onContinue,
   onReview,
 }: {
+  mode: ScanMode;
   outcome: MarkState;
   onContinue: () => void;
   onReview: () => void;
@@ -410,11 +468,17 @@ function ResultPanel({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-[12px] border border-positive/25 bg-positive-tint p-4">
+    <div
+      aria-live="polite"
+      className="flex flex-col gap-3 rounded-[12px] border border-positive/25 bg-positive-tint p-4"
+    >
       <div className="flex items-start gap-3">
         <ScanLine className="mt-0.5 size-5 shrink-0 text-positive" aria-hidden />
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-navy">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-positive">
+            {(outcome.action ?? mode) === "check_in" ? "Check-in recorded" : "Check-out recorded"}
+          </p>
+          <p className="mt-0.5 text-sm font-semibold text-navy">
             {outcome.employeeName
               ? `${outcome.employeeName}${
                   outcome.employeeCode ? ` · ${outcome.employeeCode}` : ""
@@ -424,13 +488,14 @@ function ResultPanel({
           <p className="numeric mt-1 text-sm text-ink">{outcome.detail ?? outcome.message}</p>
           <p className="mt-1 text-xs leading-relaxed text-ink-soft">
             Written to Neon with the server timestamp, the company work date and this administrator
-            account.
+            account. The {(outcome.action ?? mode) === "check_in" ? "check-in" : "check-out"} tab
+            stays selected for the next employee.
           </p>
         </div>
       </div>
       <Button className="self-start" onClick={onContinue} size="sm" variant="primary">
         <Camera className="size-4" aria-hidden />
-        Continue scanning
+        Scan next employee
       </Button>
     </div>
   );

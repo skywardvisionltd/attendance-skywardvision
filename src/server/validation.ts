@@ -176,6 +176,14 @@ export const scanSchema = z.object({
     .max(200, "That does not look like a Skyward credential"),
 });
 
+/**
+ * The confirm step names its action explicitly. There is no fallback: a request without a valid
+ * mode is refused rather than being guessed into a check-in.
+ */
+export const scanActionSchema = scanSchema.extend({
+  action: z.enum(["check_in", "check_out"]),
+});
+
 export const accountSchema = z.object({
   username: z
     .string()
@@ -222,22 +230,26 @@ export const PUBLIC_PROFILE_FIELDS = [
   "photograph",
   "designation",
   "department",
-  "biography",
-  "skills",
-  "links",
+  "employeeCode",
+  "email",
+  "phone",
   "attendance",
 ] as const;
 
 export type PublicProfileField = (typeof PUBLIC_PROFILE_FIELDS)[number];
 
+/**
+ * Identity and job details are public from the start; contact details are not. An admin has to
+ * tick email or phone deliberately, and the attendance summary stays off until asked for.
+ */
 export const DEFAULT_PROFILE_VISIBILITY: Record<PublicProfileField, boolean> = {
   displayName: true,
   photograph: true,
   designation: true,
   department: true,
-  biography: true,
-  skills: true,
-  links: true,
+  employeeCode: true,
+  email: false,
+  phone: false,
   attendance: false,
 };
 
@@ -248,40 +260,6 @@ export const profileVisibilitySchema = z.object(
 );
 
 export type ProfileVisibilityInput = z.output<typeof profileVisibilitySchema>;
-
-const profileLinkSchema = z.object({
-  label: z.string().trim().min(1, "Give the link a label").max(40, "Label is too long"),
-  url: z
-    .string()
-    .trim()
-    .max(300, "Link is too long")
-    .refine(isWebUrl, "Enter a link starting with https://"),
-});
-
-/** The stored `links` jsonb column and the form field share this shape. */
-export const profileLinksSchema = z
-  .array(profileLinkSchema)
-  .max(6, "List at most six links")
-  .default([]);
-
-export type ProfileLinksInput = z.output<typeof profileLinksSchema>;
-
-/**
- * What the public-profile form writes. Employee identity, contact and photo stay on the employee
- * record — this form only carries the professional text an admin approves for publication, so a
- * private field cannot be edited by saving a profile.
- */
-export const publicProfileSchema = z.object({
-  employeeId: z.string().trim().uuid("Missing employee"),
-  biography: optionalText(2000),
-  skills: z
-    .array(z.string().trim().min(1).max(40, "Keep a skill under 40 characters"))
-    .max(20, "List at most 20 skills")
-    .default([]),
-  links: profileLinksSchema,
-});
-
-export type PublicProfileInput = z.output<typeof publicProfileSchema>;
 
 export const profileListingSchema = z.object({
   employeeId: z.string().trim().uuid("Missing employee"),

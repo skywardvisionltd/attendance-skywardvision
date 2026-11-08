@@ -56,23 +56,14 @@ console.log("subject:", subjectRow.name);
 // Everything the run is about to overwrite is snapshotted first, so the teardown can hand it back.
 const initialState = await capturePublicState(subjectRow.id);
 
-await profiles.saveProfileDetails(subjectRow.id, admin.id, {
-  biography:
-    "Responsive probe: a biography long enough to wrap over several lines at 360px, so the card keeps its padding and the text keeps its leading.",
-  skills: ["Attendance tooling", "Neon", "Drizzle", "Tailwind v4", "Accessibility", "TypeScript"],
-  links: [
-    { label: "Portfolio", url: "https://example.com/portfolio" },
-    { label: "A long link label that must truncate", url: "https://example.com/somewhere-far" },
-  ],
-});
 await profiles.saveProfileVisibility(subjectRow.id, admin.id, {
   displayName: true,
   photograph: true,
   designation: true,
   department: true,
-  biography: true,
-  skills: true,
-  links: true,
+  employeeCode: true,
+  email: true,
+  phone: true,
   attendance: true,
 });
 await profiles.setDirectoryListing(subjectRow.id, admin.id, true);

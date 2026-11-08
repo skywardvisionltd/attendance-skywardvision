@@ -5,15 +5,11 @@ import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 
 /**
- * One listed person. A card is a link only when there is a profile page behind it that still
- * resolves, so a visitor is never sent to an address that answers "this link no longer opens".
+ * One listed person: photograph, name, public identifier, role and department. A card is a link
+ * only when a profile page still resolves behind it, so a visitor is never sent to a dead address.
  */
 export function DirectoryCard({ entry }: { entry: DirectoryEntry }) {
-  const title = entry.displayName ?? entry.designation ?? "Name not shared";
-  const badges = [entry.designation, entry.department].filter(
-    (label): label is string => Boolean(label) && label !== title,
-  );
-  const hasDetail = Boolean(entry.biography) || entry.skills.length > 0;
+  const title = entry.displayName ?? "Name not shared";
 
   const body = (
     <>
@@ -21,14 +17,13 @@ export function DirectoryCard({ entry }: { entry: DirectoryEntry }) {
         <Avatar name={title} photoUrl={entry.photograph} size="lg" tone="cyan" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold text-navy">{title}</p>
-          {badges.length ? (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {badges.map((label) => (
-                <Badge key={label} tone="neutral">
-                  {label}
-                </Badge>
-              ))}
-            </div>
+          {entry.employeeCode ? (
+            <p className="numeric mt-0.5 text-xs font-medium text-cyan-deep">
+              {entry.employeeCode}
+            </p>
+          ) : null}
+          {entry.designation ? (
+            <p className="mt-1.5 truncate text-sm text-ink-soft">{entry.designation}</p>
           ) : null}
         </div>
         {entry.profileHref ? (
@@ -39,24 +34,30 @@ export function DirectoryCard({ entry }: { entry: DirectoryEntry }) {
         ) : null}
       </div>
 
-      {entry.profileHref ? (
-        <p className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-cyan-deep">
-          View profile
-        </p>
-      ) : (
-        <p className="mt-4 flex items-center gap-1.5 text-xs text-ink-faint">
-          <UserRoundSearch className="size-3.5" aria-hidden />
-          {hasDetail ? "Details on file, page not published" : "No profile page published"}
-        </p>
-      )}
+      <div className="mt-4 flex min-h-6 flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+        {entry.department ? <Badge tone="neutral">{entry.department}</Badge> : <span />}
+        {entry.profileHref ? (
+          <span className="text-xs font-semibold uppercase tracking-[0.08em] text-cyan-deep">
+            View profile
+          </span>
+        ) : (
+          <span className="flex items-center gap-1.5 text-xs text-ink-faint">
+            <UserRoundSearch className="size-3.5" aria-hidden />
+            No page published
+          </span>
+        )}
+      </div>
     </>
   );
 
   const shell =
-    "flex flex-col justify-between rounded-[12px] border border-line bg-surface p-4 text-left shadow-card transition-colors";
+    "flex h-full flex-col justify-between rounded-[12px] border border-line bg-surface p-4 text-left shadow-card transition-colors";
 
   return entry.profileHref ? (
-    <Link className={`${shell} group hover:border-cyan/40 hover:shadow-raised`} href={entry.profileHref}>
+    <Link
+      className={`${shell} group hover:border-cyan/40 hover:shadow-raised`}
+      href={entry.profileHref}
+    >
       {body}
     </Link>
   ) : (

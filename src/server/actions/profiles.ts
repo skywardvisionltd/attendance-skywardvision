@@ -6,7 +6,6 @@ import {
   publishProfile,
   regenerateProfileLink,
   revokeProfileLink,
-  saveProfileDetails,
   saveProfileVisibility,
   setCardProfileQr,
   setDirectoryListing,
@@ -17,7 +16,6 @@ import {
   employeeRefSchema,
   fieldErrors,
   PUBLIC_PROFILE_FIELDS,
-  publicProfileSchema,
   type PublicProfileField,
   sharePasswordSchema,
 } from "@/server/validation";
@@ -43,52 +41,6 @@ function text(formData: FormData, key: string): string {
 
 function employeeIdFrom(formData: FormData) {
   return employeeRefSchema.safeParse({ employeeId: text(formData, "employeeId") });
-}
-
-/** One skill per line, or comma separated; blank entries are dropped rather than rejected. */
-function readSkills(formData: FormData): string[] {
-  return text(formData, "skills")
-    .split(/[\n,]/)
-    .map((skill) => skill.trim())
-    .filter((skill) => skill.length > 0);
-}
-
-/**
- * Link rows arrive as parallel lists because the form renders a fixed grid of labelled inputs. A
- * row where both boxes are empty is an unused slot, not a validation failure.
- */
-function readLinks(formData: FormData): { label: string; url: string }[] {
-  const labels = formData.getAll("linkLabel").map(String);
-  const urls = formData.getAll("linkUrl").map(String);
-
-  return labels
-    .map((label, index) => ({ label, url: urls[index] ?? "" }))
-    .filter((link) => link.label.trim() !== "" || link.url.trim() !== "");
-}
-
-export async function saveProfileDetailsAction(
-  _previous: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  const admin = await requireAdmin();
-
-  const parsed = publicProfileSchema.safeParse({
-    employeeId: text(formData, "employeeId"),
-    biography: text(formData, "biography"),
-    skills: readSkills(formData),
-    links: readLinks(formData),
-  });
-
-  if (!parsed.success) return { ok: false, errors: fieldErrors(parsed.error.issues) };
-
-  await saveProfileDetails(parsed.data.employeeId, admin.id, {
-    biography: parsed.data.biography,
-    skills: parsed.data.skills,
-    links: parsed.data.links,
-  });
-  revalidateProfile(parsed.data.employeeId);
-
-  return { ok: true, message: "Profile text saved." };
 }
 
 /**

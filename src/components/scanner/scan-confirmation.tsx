@@ -1,24 +1,44 @@
 "use client";
 
-import { useTransition } from "react";
-import { CircleCheck, LogIn, LogOut } from "lucide-react";
+import { useEffect, useTransition } from "react";
+import { CircleCheck, LogIn, LogOut, TriangleAlert, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
-import { Badge, StatusBadge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { recordScanAction, type MarkState, type ScanState } from "@/server/actions/attendance";
 
 type Identified = Extract<ScanState, { kind: "valid" }>;
 
+/** The mode the administrator chose on the scanner. It decides the action, never the scan. */
+export type ScanMode = "check_in" | "check_out";
+
+const COPY = {
+  check_in: {
+    title: "Confirm employee check-in?",
+    approve: "Approve check-in",
+    blocked:
+      "This employee is already checked in for today. Choose CHECK-OUT to record a departure.",
+  },
+  check_out: {
+    title: "Confirm employee check-out?",
+    approve: "Approve check-out",
+    blocked: "This employee has no open check-in for today. Choose CHECK-IN first.",
+  },
+} as const;
+
 /**
- * The pause between the scan and the record. Everything on this panel was decided by the server
- * from the credential alone, and nothing is written until the administrator presses one button.
+ * The pause between the scan and the record, shown as a centred dialog over the scanner. Everything
+ * here was decided by the server from the credential alone, and nothing is written until the
+ * administrator presses the one button that matches the selected mode.
  */
 export function ScanConfirmation({
+  mode,
   scan,
   payload,
   onRecorded,
   onCancel,
 }: {
+  mode: ScanMode;
   scan: Identified;
   payload: string;
   onRecorded: (result: MarkState) => void;
@@ -26,105 +46,156 @@ export function ScanConfirmation({
 }) {
   const [pending, startTransition] = useTransition();
   const employee = scan.employee;
+  const copy = COPY[mode];
+  const allowed =
+    !scan.completed && (mode === "check_in" ? scan.canCheckIn : scan.canCheckOut);
 
-  const mark = (action: "check_in" | "check_out") => {
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !pending) onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused?.focus?.();
+    };
+  }, [onCancel, pending]);
+
+  const approve = () => {
     startTransition(async () => {
       const data = new FormData();
       data.set("payload", payload);
-      data.set("action", action);
+      data.set("action", mode);
       onRecorded(await recordScanAction({ ok: false }, data));
     });
   };
 
   return (
-    <div className="flex flex-col gap-4 rounded-[12px] border border-cyan/30 bg-surface p-4 shadow-raised">
-      <div className="flex items-start gap-3">
-        <Avatar name={employee.fullName} photoUrl={employee.photoUrl} size="lg" tone="navy" />
-        <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-cyan-deep">
-            Credential verified
-          </p>
-          <h2 className="mt-1 truncate text-lg font-semibold leading-tight text-navy">
-            {employee.fullName}
-          </h2>
-          <p className="numeric mt-0.5 text-sm text-ink-soft">
-            {employee.employeeCode}
-            {employee.designation ? ` · ${employee.designation}` : ""}
-          </p>
-        </div>
-      </div>
-
-      <dl className="grid gap-x-4 gap-y-3 rounded-[8px] bg-canvas px-3.5 py-3 sm:grid-cols-2">
-        <div className="min-w-0">
-          <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
-            Department
-          </dt>
-          <dd className="mt-1 truncate text-sm text-navy">
-            {employee.departmentName ?? <span className="text-ink-faint">Not assigned</span>}
-          </dd>
-        </div>
-        <div className="min-w-0">
-          <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
-            Employment status
-          </dt>
-          <dd className="mt-1">
-            <StatusBadge active={employee.status === "active"} />
-          </dd>
-        </div>
-        <div className="min-w-0 sm:col-span-2">
-          <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
-            Today so far
-          </dt>
-          <dd className="numeric mt-1 text-sm text-navy">{scan.currentState}</dd>
-        </div>
-      </dl>
-
-      {scan.completed ? (
-        <div className="flex items-start gap-3 rounded-[8px] border border-positive/25 bg-positive-tint px-3.5 py-3">
-          <CircleCheck className="mt-0.5 size-5 shrink-0 text-positive" aria-hidden />
+    <div
+      aria-labelledby="scan-confirm-title"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-navy/60 backdrop-blur-[2px] sm:items-center sm:p-6"
+      role="dialog"
+    >
+      <div className="relative w-full max-w-md rounded-t-[16px] border border-line bg-surface shadow-raised sm:rounded-[16px]">
+        <div className="flex items-start justify-between gap-3 border-b border-line-soft px-5 pb-3.5 pt-4">
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-navy">ATTENDANCE COMPLETED</p>
-            <p className="mt-0.5 text-xs leading-relaxed text-ink">
-              Both marks for this workday are already recorded. Use a correction on the attendance
-              page to change them.
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-cyan-deep">
+              {mode === "check_in" ? (
+                <LogIn className="size-3.5" aria-hidden />
+              ) : (
+                <LogOut className="size-3.5" aria-hidden />
+              )}
+              {mode === "check_in" ? "Check-in mode" : "Check-out mode"}
+            </p>
+            <h2
+              className="mt-1 text-lg font-semibold leading-tight text-navy"
+              id="scan-confirm-title"
+            >
+              {copy.title}
+            </h2>
+          </div>
+          <button
+            aria-label="Cancel and go back to the scanner"
+            className="rounded-md p-1.5 text-ink-soft transition-colors hover:bg-canvas hover:text-navy"
+            disabled={pending}
+            onClick={onCancel}
+            type="button"
+          >
+            <X className="size-5" aria-hidden />
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-4 px-5 py-4">
+          <div className="flex flex-col items-center gap-2 text-center">
+            <Avatar name={employee.fullName} photoUrl={employee.photoUrl} size="xl" tone="navy" />
+            <div className="min-w-0">
+              <p className="truncate text-lg font-semibold leading-tight text-navy">
+                {employee.fullName}
+              </p>
+              <p className="numeric mt-0.5 text-sm text-ink-soft">{employee.employeeCode}</p>
+            </div>
+            <StatusBadge active={employee.status === "active"} />
+          </div>
+
+          <dl className="grid gap-x-4 gap-y-3 rounded-[8px] bg-canvas px-3.5 py-3 sm:grid-cols-2">
+            <div className="min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                Designation
+              </dt>
+              <dd className="mt-1 truncate text-sm text-navy">
+                {employee.designation ?? <span className="text-ink-faint">Not recorded</span>}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                Department
+              </dt>
+              <dd className="mt-1 truncate text-sm text-navy">
+                {employee.departmentName ?? <span className="text-ink-faint">Not assigned</span>}
+              </dd>
+            </div>
+            <div className="min-w-0 sm:col-span-2">
+              <dt className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                Current attendance status
+              </dt>
+              <dd className="numeric mt-1 text-sm text-navy">{scan.currentState}</dd>
+            </div>
+          </dl>
+
+          {scan.completed ? (
+            <div className="flex items-start gap-3 rounded-[8px] border border-positive/25 bg-positive-tint px-3.5 py-3">
+              <CircleCheck className="mt-0.5 size-5 shrink-0 text-positive" aria-hidden />
+              <p className="text-xs leading-relaxed text-ink">
+                <span className="block text-sm font-semibold text-navy">Attendance completed</span>
+                Both marks for this workday are already recorded. Use a correction on the attendance
+                page to change them.
+              </p>
+            </div>
+          ) : null}
+
+          {!scan.completed && !allowed ? (
+            <div className="flex items-start gap-3 rounded-[8px] border border-caution/30 bg-caution-tint px-3.5 py-3">
+              <TriangleAlert className="mt-0.5 size-5 shrink-0 text-caution" aria-hidden />
+              <p className="text-xs leading-relaxed text-ink">{copy.blocked}</p>
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-2">
+            <Button
+              className="h-12 w-full text-[15px] uppercase tracking-[0.08em]"
+              disabled={pending || !allowed}
+              onClick={approve}
+              variant="primary"
+            >
+              {mode === "check_in" ? (
+                <LogIn className="size-5" aria-hidden />
+              ) : (
+                <LogOut className="size-5" aria-hidden />
+              )}
+              {pending ? "Recording…" : copy.approve}
+            </Button>
+            <p className="text-center text-xs leading-relaxed text-ink-soft">
+              Nothing is written until you approve. The server records the action, this employee, the
+              administrator account and the company-local time.
             </p>
           </div>
         </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <Button
-            className="h-12 w-full text-[15px] uppercase tracking-[0.08em]"
-            disabled={pending}
-            onClick={() => mark(scan.canCheckOut ? "check_out" : "check_in")}
-            variant="primary"
-          >
-            {scan.canCheckOut ? (
-              <>
-                <LogOut className="size-5" aria-hidden />
-                Mark check out
-              </>
-            ) : (
-              <>
-                <LogIn className="size-5" aria-hidden />
-                Mark check in
-              </>
-            )}
-          </Button>
-          <p className="text-center text-xs text-ink-soft">
-            {pending
-              ? "Recording…"
-              : `Nothing is written until you press this. The server stamps the time as ${
-                  scan.canCheckOut ? "a check-out" : "a check-in"
-                }.`}
-          </p>
-        </div>
-      )}
 
-      <div className="flex items-center justify-between gap-3">
-        <Button disabled={pending} onClick={onCancel} size="sm" variant="ghost">
-          Cancel and rescan
-        </Button>
-        <Badge tone="cyan">QR credential</Badge>
+        <div className="flex items-center justify-between gap-3 border-t border-line-soft px-5 py-3">
+          <Button disabled={pending} onClick={onCancel} size="sm" variant="ghost">
+            Cancel and rescan
+          </Button>
+          <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+            QR credential verified
+          </span>
+        </div>
       </div>
     </div>
   );

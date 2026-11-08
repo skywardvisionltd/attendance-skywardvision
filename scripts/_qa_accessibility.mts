@@ -59,20 +59,14 @@ console.log("subject:", subjectRow.name);
 
 const initialState = await capturePublicState(subjectRow.id);
 
-await profiles.saveProfileDetails(subjectRow.id, admin.id, {
-  biography:
-    "Accessibility probe: a biography long enough to wrap at a phone width, so the paragraph text is measured under the same conditions a visitor reads it.",
-  skills: ["Attendance tooling", "Neon", "Drizzle", "Tailwind v4", "Accessibility", "TypeScript"],
-  links: [{ label: "Portfolio", url: "https://example.com/portfolio" }],
-});
 await profiles.saveProfileVisibility(subjectRow.id, admin.id, {
   displayName: true,
   photograph: true,
   designation: true,
   department: true,
-  biography: true,
-  skills: true,
-  links: true,
+  employeeCode: true,
+  email: true,
+  phone: true,
   attendance: true,
 });
 await profiles.setDirectoryListing(subjectRow.id, admin.id, true);
@@ -460,7 +454,11 @@ function pageAudit(): AuditResult {
   // account details. An employee's email on a roster form is somebody else's data and autofilling
   // it would be a defect — there `off` is the correct declaration.
   const ownAccountPage = /^\/(login|dashboard\/settings\/account)$/.test(location.pathname);
-  const emailField = document.querySelector<HTMLInputElement>('input[type="email"], input[name*="email" i]');
+  // Only a field a person types an address into: the visibility checkboxes are named after the
+  // field they reveal and must not be mistaken for the input itself.
+  const emailField = document.querySelector<HTMLInputElement>(
+    'input[type="email"], input[type="text"][name*="email" i]',
+  );
   const identifierHint = emailField?.getAttribute("autocomplete") ?? "";
   if (emailField && (ownAccountPage ? !/^(email|username)$/.test(identifierHint) : identifierHint !== "off")) {
     raise(

@@ -40,10 +40,6 @@ export async function capturePublicState(employeeId: string): Promise<PublicStat
   return { employeeId, profile: await profiles.getProfileByEmployeeId(employeeId), directory: dir ?? null };
 }
 
-function linksOf(stored: unknown): { label: string; url: string }[] {
-  return Array.isArray(stored) ? (stored as { label: string; url: string }[]) : [];
-}
-
 /**
  * Puts the public side of one employee and the company directory back the way they were. Returns the
  * notes a harness should print: any address that had to be re-minted.
@@ -57,11 +53,8 @@ export async function restorePublicState(state: PublicState, adminId: string): P
     const wanted = state.profile;
     const now = (await profiles.getProfileByEmployeeId(employeeId)) ?? wanted;
 
-    await profiles.saveProfileDetails(employeeId, adminId, {
-      biography: wanted.biography,
-      skills: wanted.skills,
-      links: linksOf(wanted.links),
-    });
+    // The profile text columns are no longer editable from the app, so a run cannot move them;
+    // restoring them would need a writer the product deliberately does not have.
     await profiles.saveProfileVisibility(employeeId, adminId, profiles.normaliseVisibility(wanted.visibility));
     if (wanted.directoryListing !== now.directoryListing) {
       await profiles.setDirectoryListing(employeeId, adminId, wanted.directoryListing);

@@ -142,12 +142,6 @@ if (!subjectRow) throw new Error("No active employee to print.");
 const subject = subjectRow;
 console.log(`subject: ${subject.name}`);
 
-const biography = "Card probe biography, printed on the profile document.";
-await profiles.saveProfileDetails(subject.id, admin.id, {
-  biography,
-  skills: ["Card proofs", "PDF checks"],
-  links: [{ label: "Website", url: "https://example.com/probe" }],
-});
 await profiles.saveProfileVisibility(subject.id, admin.id, {
   ...DEFAULT_PROFILE_VISIBILITY,
   attendance: true,
@@ -164,7 +158,7 @@ expect("card arrives as an attachment", /filename="skyward-[^"]*card\.pdf"/.test
 expect("card is a real file", card.bytes.length > 4_000);
 expect("card names the employee", card.text.includes(subject.name));
 expect("card carries the employee code", card.text.includes(subject.code));
-expect("card prints the status", /ACTIVE|INACTIVE/.test(card.text));
+expect("card leaves the employment status to the admin record", !/ACTIVE|INACTIVE/.test(card.text));
 expect("card prints the field labels whole", card.text.includes("DESIGNATION") && card.text.includes("DEPARTMENT"));
 expect("card is a single page", (card.bytes.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length === 1);
 
@@ -190,7 +184,7 @@ expect("internal document names the employee", internal.text.includes(subject.na
 expect("internal document is labelled internal", internal.text.includes("Internal record"));
 expect("internal document carries the employee code", internal.text.includes(subject.code));
 expect("internal document stamps one generation time", /Generated \d\d \w\w\w \d{4}, \d\d:\d\d\b/.test(internal.text));
-expect("internal document prints the approved text", internal.text.includes("Card probe biography"));
+expect("internal document reports the public profile state", internal.text.includes("Public profile"));
 
 if (subject.email) {
   expect("internal document carries the contact detail", internal.text.includes(subject.email));
@@ -199,8 +193,7 @@ if (subject.email) {
 const publicDoc = await get(`/dashboard/employees/${subject.id}/profile-export?scope=public`);
 expect("public profile document answers a PDF", publicDoc.code === 200 && publicDoc.type.startsWith("application/pdf"));
 expect("public document is labelled public", publicDoc.text.includes("Public record"));
-expect("public document keeps the biography", publicDoc.text.includes("Card probe biography"));
-expect("public document hides the employee code", !publicDoc.text.includes(subject.code));
+expect("public document carries the approved employee code", publicDoc.text.includes(subject.code));
 
 if (subject.email) {
   expect("public document hides the email", !publicDoc.text.includes(subject.email));
@@ -284,7 +277,6 @@ expect("the public document waits for publishing", draftPublicDoc.code === 409);
 // ---------------------------------------------------------------- teardown
 
 await profiles.setCardProfileQr(subject.id, admin.id, false);
-await profiles.saveProfileDetails(subject.id, admin.id, { biography: null, skills: [], links: [] });
 await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);
 
 console.log("");
