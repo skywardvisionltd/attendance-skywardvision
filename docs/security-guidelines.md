@@ -118,22 +118,23 @@ and refuses with an on-screen message plus one `admin.confirm_failed` line in th
 than a silent no. The deletion itself happens only in `src/server/deletion.ts`, after that check
 passes, inside one `runInTransaction()` statement list so a failure part-way leaves the data as it was.
 
-Four writes undo work permanently, and they are the only code in the application that destroys
+Five writes undo work permanently, and they are the only code in the application that destroys
 business rows:
 
 | Action | What it destroys |
 | --- | --- |
-| Delete one employee — `deleteEmployeePermanently()` | the person, their attendance sessions and events, QR credentials, public profile, every slug they ever held, and the live share-link row |
+| Delete one employee — `deleteEmployeePermanently()` | the person, their attendance sessions and events, QR credentials, public profile, every slug they ever held, and the live share-link row. `employee_face_profiles` goes with the person through its own `ON DELETE CASCADE`, so the biometric can never outlive the roster entry it belongs to |
 | Delete one department — `deleteDepartment()` | the department only. `employees.department_id` is `ON DELETE SET NULL`, so every person in it survives unassigned and reads as `UNTITLED_DEPARTMENT` (`src/lib/department-label.ts`) — a display label, never a row; recreating the department does not put the assignments back |
 | Delete a reports window — `deleteAttendanceBetween()` | the sessions and the events on every calendar day in the inclusive range, for the whole company. The predicate is a pair of dates, not the on-screen filters, so a report narrowed to one person still clears everyone's |
-| Reset the site — `resetCompanyData()` | every employee, department, attendance session and event, QR credential, public profile, slug and share link. The admin row, `company_settings` and `directory_settings` sit outside the statement on purpose — without them there is no way back in |
+| Delete one face registration — `removeFaceRegistration()` | that person's sealed template and the row holding it. The employee, their attendance history and any face-sourced day they already earned are untouched, and the dialog says so. Disabled is offered as the reversible alternative on the same menu |
+| Reset the site — `resetCompanyData()` | every employee, department, attendance session and event, QR credential, face registration, public profile, slug and share link. The admin row, `company_settings` and `directory_settings` sit outside the statement on purpose — without them there is no way back in |
 
 - **The password is asked for at the moment of destruction**, never carried over from sign-in, and the
   rows that are about to go are counted while they still exist: the reset card and the reports control
   print the counts in the dialog, the department dialog names the people who will move to
   `UNTITLED_DEPARTMENT`, and an employee delete re-reads the row so the typed full name can be checked
   against it before anything is removed.
-- **What the removal took away.** Until November 2026 each of these four also wrote a row to
+- **What the removal took away.** Until November 2026 each of these destroys also wrote a row to
   `audit_entries` carrying the counts of what went, and that row was the only record afterwards that
   the destruction had happened at all. It no longer exists. A completed delete now leaves a flash
   message on the admin's own screen and nothing else — no name of who pressed it, no timestamp, no
@@ -157,8 +158,11 @@ Covered today:
   admin saw, not what goes. The count in the confirmation is a separate company-wide query using the
   same date predicate, so the number quoted is the number removed, and the text says so.
 - `site.reset` — the Settings control, which additionally requires the word `RESET` typed exactly and
-  empties employees, departments, attendance, QR credentials, public profiles, addresses and share
-  links in one transaction.
+  empties employees, departments, attendance, QR credentials, face registrations, public profiles,
+  addresses and share links in one transaction.
+- `face.registration_delete` — the Faces screen, which asks for the password alone (no typed name: the
+  registration belongs to a person whose photograph is on the same row) and re-checks the confirmation
+  before `removeFaceRegistration()` runs.
 
 `scripts/_test_deletions.mts` runs the first three against the live branch on rows it creates and
 destroys, including the rollback of a transaction whose second statement fails.
@@ -244,6 +248,57 @@ profile's own passphrase. Consequences that are deliberate:
   one active slug per employee, and restores the old row if no insert succeeds.
 - Slug input is matched with a parameterised equality query; it is never interpolated into SQL or a
   filesystem path. Output is rendered by React, so a crafted name cannot inject markup.
+
+## 6c. Face templates (biometric data at rest)
+
+The one class of data in this portal that cannot be re-issued if it leaks. The module's architecture,
+its limits and its hardware test matrix are owned by
+[`face-recognition.md`](face-recognition.md); this section records only the security properties.
+
+- **A fourth key, unrelated to the other three.** Templates are sealed with `FACE_TEMPLATE_KEY`
+  (AES-256-GCM, a fresh 12-byte IV per write). `QR_CREDENTIAL_KEY`, `SHARE_TOKEN_KEY` and
+  `AUTH_SECRET` cannot open a template and neither can this key forge a session — losing or rotating
+  one is one incident, not four. Match tickets are HMAC-signed with a *different* key derived from the
+  same secret through HKDF with a domain-separated info string, so a template-key leak still does not
+  become a way to mint attendance.
+- **Rotation is destructive, and says so.** Re-issuing `FACE_TEMPLATE_KEY` leaves every stored
+  template in the database unreadable: the rows survive, the people stop matching, and the only fix is
+  to re-enroll. `scripts/ensure-face-key.ts` creates a key if none exists and never overwrites one.
+- **Nothing biometric reaches a browser.** An embedding is opened inside `loadMatchableTemplates()`
+  during a recognition request, compared in that process, and dropped. The client payload for a match
+  is a name, a roster photo URL, a similarity figure and an opaque ticket. `/api/employees/search`,
+  every export, every public page and every log line are template-free by construction — they never
+  select those columns.
+- **No image is ever stored.** Not a camera frame, not a captured crop, not a thumbnail of one. The
+  review step in enrollment paints the `ImageData` into a `<canvas>` in the page rather than encoding
+  a JPEG to show it back, so a rejected capture leaves no copy behind. The `quality` jsonb column is
+  constrained by what the code writes into it: dimensions, luminance, the last failure reason.
+- **Recognition is not attendance.** A match writes a `face_recognition_logs` row and returns a ticket;
+  the `attendance_sessions` row appears only when an administrator presses approve, and that call
+  re-opens the ticket, re-checks that the registration is still `registered` and the employee still
+  `active`, and then goes through the same `markCheckIn` / `markCheckOut` the QR path uses — so the
+  unique index on `(employee_id, work_date)` rejects a duplicate rather than a disabled button.
+  Expired, forged or re-targeted tickets are refused (`_test_face_flow.mts` does all three).
+- **Enrollment cannot happen without a recorded consent moment.** `consent_confirmed_at` is written
+  before any template exists, and `finishFaceEnrollment` refuses samples that fail their shape rules —
+  so a browser cannot park an arbitrary blob in a column labelled biometric.
+- **Inference runs in the administrator's browser, not on the server.** There is no Python process, no
+  server-side model bundle, and no call to any hosted face service; the request a scanner makes carries
+  a numeric embedding, never a photograph. That is what makes the module deployable on Vercel at all,
+  and it is also why a camera frame never traverses the network in the first place.
+- **Model supply is an owner decision, deliberately left open.** The two `.onnx` files this module needs
+  must be exported by the owner from their own authorised local InsightFace checkout and placed at the
+  two paths `src/lib/face-models.ts` names. There is no automated download step anywhere in the
+  repository, no mirror, no bundled copy of the weights, and no link to any third-party model
+  repository — in code, in the UI, or in these documents. The runtime package is likewise not installed
+  on the project's behalf; until the owner authorises both, the scanner reports which files are missing
+  and does nothing else. An unauthorised substitute must fail as a missing capability, never as a
+  silently weaker model.
+- **Rate limiting is a brake, not a boundary.** Recognition is capped at 30 gallery reads a minute per
+  admin *per server instance*; what actually protects the gallery is `requireAdmin()` on every call.
+- **And the honest limit:** there is no liveness detection, so nothing here distinguishes a person from
+  a photograph of a person, and the thresholds have never been calibrated against this company's
+  cameras. The approval click is a human control, not a technical one.
 
 ## 7. Optional passphrase gates
 
@@ -374,15 +429,34 @@ Not proven, recorded here rather than glossed:
   `npm audit` before a real deployment is a manual step; see [`deployment.md`](deployment.md).
 - No formal penetration test or compliance certification has been performed, and nothing here should
   be read as claiming one.
+- **Nothing about face *recognition* has been measured; some of the surrounding authorisation has.**
+  What is measured, on the current build: the three `/dashboard/face-scanner` routes appear in
+  `_qa_security_probes`' `ADMIN_READS`, so anonymous and forged-cookie reads of each are checked against
+  the rendered body for any DB-derived string, and `_test_face_flow.mts` exercises sealing, shape rules,
+  thresholds, tickets, permissions and the face-sourced attendance write — against arithmetic fixtures,
+  and it prints that on its way out. What is not measured: no model has run and no camera has been
+  opened, so the discrimination claims — that two different people score apart, that the default
+  threshold admits the right person and refuses the wrong one — are untested, and the claim that a
+  camera frame never leaves the device is read out of `use-face-camera.ts` rather than observed on a
+  network. Neither has a face dialog ever been driven in a browser: the disable and delete
+  confirmations only render on a `registered` row, and none can exist without weights. The hardware rows
+  of the matrix in [`face-recognition.md`](face-recognition.md) §6 are what close this, and they need
+  weights the owner has authorised first.
 
 ## 12. What is deliberately not here
 
 No 2FA, no SSO, no per-role permissions, no IP allowlist, no WAF rules, no per-object storage ACLs
 (there is no object storage — photographs are pasted `https` links), no field-level encryption at
-rest beyond the two sealing keys, and no key-rotation ceremony. `AUTH_SECRET`, `QR_CREDENTIAL_KEY`
-and `SHARE_TOKEN_KEY` are single active values each; rotating one revokes what was issued under the
-old value (sessions die, sealed tokens must be re-issued), which is why `docs/deployment.md` treats
-rotation as a planned operation rather than a config edit.
+rest beyond the three sealing keys, and no key-rotation ceremony. `AUTH_SECRET`, `QR_CREDENTIAL_KEY`,
+`SHARE_TOKEN_KEY` and `FACE_TEMPLATE_KEY` are single active values each; rotating one revokes what was
+issued under the old value (sessions die, sealed tokens must be re-issued, and a rotated
+`FACE_TEMPLATE_KEY` silently invalidates every face registration — §6c), which is why
+`docs/deployment.md` treats rotation as a planned operation rather than a config edit.
+
+Face recognition additionally ships with **no liveness detection and no authorised model** (§6c and
+[`face-recognition.md`](face-recognition.md)): no blink or head-pose challenge presented as
+anti-spoofing, no server-side face pipeline, and no hosted recognition call of any kind. The scanner
+is functional up to the point where a model would run and stops there, saying which files it wants.
 
 And, as of the owner's November 2026 request, **no activity history of any kind**: no `audit_entries`
 table, no `/dashboard/audit-logs` screen, no export of either, no retention rule and no purge job —

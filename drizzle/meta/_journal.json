@@ -64,6 +64,13 @@
       "when": 1794165210022,
       "tag": "0008_slow_sprite",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794212021052,
+      "tag": "0009_shocking_peter_quill",
+      "breakpoints": true
     }
   ]
 }

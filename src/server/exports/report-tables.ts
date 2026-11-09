@@ -6,6 +6,7 @@ import {
 } from "@/server/reports/dataset";
 import { formatClock, formatDuration } from "@/lib/time";
 import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
+import { attendanceSourceLabel } from "@/lib/attendance-source";
 import { SESSION_STATUS_LABEL } from "@/server/queries/attendance";
 
 export type ExportColumn = {
@@ -189,7 +190,7 @@ export function recordsTable(dataset: ReportDataset, sessions = dataset.matching
       session.workedMinutes === null ? "" : hours(session.workedMinutes),
       SESSION_STATUS_LABEL[session.status],
       session.late ? "Yes" : "No",
-      session.source === "qr" ? "QR scan" : "Marked by admin",
+      attendanceSourceLabel(session.source),
       session.correctedAt
         ? `${session.correctedAt.toISOString().slice(0, 16).replace("T", " ")} UTC`
         : "",

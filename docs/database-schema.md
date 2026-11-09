@@ -40,7 +40,16 @@ never appear.
 | `standard_check_out` | text NOT NULL | `'17:00'` | expected-day maths |
 | `late_grace_minutes` | integer NOT NULL | `10` | check-ins after start + grace count as late |
 | `working_days` | text[] NOT NULL | `{"mon"…"fri"}` | keys `mon`–`sun`; non-working days still record |
+| `face_recognition_enabled` | boolean NOT NULL | `false` | the switch on **Settings → Face recognition**; off means no comparison is attempted |
+| `face_match_threshold` | real NOT NULL | `0.45` | lowest cosine similarity allowed to open the confirmation dialog |
+| `face_ambiguity_margin` | real NOT NULL | `0.06` | how far the leader must stand clear of a second employee, or nothing is decided |
+| `face_max_image_size` | integer NOT NULL | `640` | longest edge, in pixels, of the frame the browser hands the model |
+| `face_frame_interval_ms` | integer NOT NULL | `900` | how often an open scanner examines a frame |
 | `updated_at` | timestamptz NOT NULL | `now()` | |
+
+The five `face_*` columns arrived additively with `0009`, and
+`src/server/actions/faces.ts › saveFaceSettingsAction` writes them alone, so the company form above
+and the recognition form never overwrite each other's fields.
 
 The Phase 4 public-directory columns that once lived here (`public_directory_enabled`,
 `public_directory_token`) were dropped by `0005_square_the_professor.sql`; that switch now lives in
@@ -110,6 +119,30 @@ IS NULL`) makes that a database guarantee, not a UI convention.
 The plaintext token is never stored in a column and never reaches a log line or an export.
 `scripts/ensure-qr-key.ts` creates `QR_CREDENTIAL_KEY` if `.env.local` lacks one.
 
+## `employee_face_profiles`
+
+One registration per employee — `employee_face_profiles_employee_unique` on `employee_id` makes it so,
+which is also what lets a re-registration reuse the row instead of leaving two identities beside each
+other. The template is the only biometric in the database, and it is never in plain text.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid PK | |
+| `employee_id` | uuid → `employees.id` NOT NULL | `ON DELETE CASCADE`, unique |
+| `template_ciphertext` / `template_iv` / `template_tag` | text | the embeddings sealed with `FACE_TEMPLATE_KEY` (AES-256-GCM); null while an attempt is `pending` or `failed` |
+| `embedding_dim` | integer | a model change shows up as a width mismatch and a refused comparison, not as a wrong match |
+| `model_id` / `model_version` | text | what produced the template, stamped at enrollment |
+| `status` | `face_profile_status` (`pending`\|`registered`\|`failed`\|`disabled`) NOT NULL | an employee with no row at all is simply not registered — the absence of a record is never stored as a status |
+| `sample_count` | integer NOT NULL | poses stored; matching takes the best, never an average |
+| `quality` | jsonb NOT NULL | capture conditions only — sizes, luminance, the last failure reason. Never an image, never an embedding |
+| `consent_confirmed_at` | timestamptz | written **before** any template exists, so the record of the person being told outlives a failed attempt |
+| `enrolled_by_admin_id` | uuid → `admins.id` | `ON DELETE SET NULL` |
+| `registered_at` / `disabled_at` | timestamptz | |
+| `created_at` / `updated_at` | timestamptz NOT NULL | |
+
+Opening a template happens inside `loadMatchableTemplates()` on the server, during a recognition
+request, and nowhere else. `docs/face-recognition.md` owns the model-supply and limitation record.
+
 ## `attendance_sessions`
 
 The current-state projection: one row per employee per company work date. `attendance_events`
@@ -123,7 +156,7 @@ rejects a second scan for the same day at the database level.
 | `work_date` | date NOT NULL | company-timezone calendar date captured at check-in; never re-derived |
 | `status` | `attendance_session_status` (`open`\|`complete`) NOT NULL | default `open` |
 | `late` | boolean NOT NULL | judged at check-in against then-current `standard_check_in` + grace, so a later settings change cannot rewrite history |
-| `source` | `attendance_source` (`qr`\|`manual`) NOT NULL | how the session was produced |
+| `source` | `attendance_source` (`qr`\|`manual`\|`face`) NOT NULL | how the session was produced; `face` was added by `0009` and means a match an administrator approved, not a frame that merely matched |
 | `check_in_at` | timestamptz NOT NULL | UTC instant |
 | `check_out_at` | timestamptz | null while open |
 | `duration_seconds` | integer | set at check-out |
@@ -157,6 +190,27 @@ screen, the employee delete, and the whole-site reset (§5 of
 
 Indexes: `(employee_id, occurred_at)` for per-employee history, `(occurred_at)` for range scans,
 `(session_id)`.
+
+## `face_recognition_logs`
+
+One row per attempt at the scanner, whether or not anyone was recognised. It is the operator's only
+view of what the thresholds are actually doing, and it is what makes "we never stored that face"
+answerable — no frame and no embedding is kept here, only a verdict and a number.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid PK | |
+| `employee_id` | uuid → `employees.id` | `ON DELETE SET NULL`; null for every attempt that found nobody, which is most of them |
+| `result` | `face_recognition_result` (`matched`\|`unknown`\|`ambiguous`\|`low_confidence`\|`multiple_faces`\|`quality_rejected`) NOT NULL | |
+| `confidence` | real | the best candidate's cosine similarity — a score on an uncalibrated scale, not a probability |
+| `margin` | real | how far that candidate stood clear of a second employee, when a second was in range |
+| `model_version` | text | which model was holding the camera at the time |
+| `scanner_id` | text | an opaque per-tab id, so one run of attempts can be read together |
+| `occurred_at` | timestamptz NOT NULL | `now()` |
+
+Indexes: `(occurred_at)`, `(employee_id, occurred_at)`, and a partial index on
+`(result, occurred_at) WHERE result <> 'matched'` — the rows worth reading are the ones that did not
+match, and matching frames are the overwhelming majority.
 
 ## `share_tokens`
 
@@ -246,8 +300,9 @@ Disabling stops every visitor immediately even while the share token is still va
 | `0006_phase5_audit_history.sql` | Phase 4 close: adds the `audit_event_category` and `audit_event_outcome` enums and the `category` / `outcome` columns to `audit_entries`, backfills them from the `action` prefix each module already used (`success` is the honest backfill — nothing was recorded before unless the change happened), then tightens both to `NOT NULL` with defaults, and adds the three indexes the history screen needed at the time (see `0008` — the table, both enums and the screen are gone). Additive; no row dropped, no column renamed. |
 | `0007_cold_galactus.sql` | Improvement pass: creates `employee_slugs` with a partial unique index for one active slug per employee, backfills a unique name-based slug for every existing employee, writes the new visibility keys (`employeeCode`, `email`, `phone`) without overwriting an admin's existing choices, publishes and lists active employees, and enables the directory. Additive and guarded (`IF NOT EXISTS` / `ON CONFLICT`); no employee, attendance or profile row was deleted. |
 | `0008_slow_sprite.sql` | Owner-requested removal of the Activity History feature: `DROP TABLE "audit_entries" CASCADE` and `DROP TYPE` for `audit_event_category` and `audit_event_outcome` — the table `0002` created and `0006` extended. `CASCADE` took its one foreign key to `admins` and its five indexes with it. Nothing else was touched: no employee, attendance, credential, profile, slug or share row went, and no other table's shape changed. Whatever `audit_entries` still held on the branch is gone with it, which is the honest cost of the removal — there is no durable record of past administrative actions any more. |
+| `0009_shocking_peter_quill.sql` | Face recognition, first cut, and additive only: creates the `face_profile_status` and `face_recognition_result` enums, the `employee_face_profiles` and `face_recognition_logs` tables with their indexes and foreign keys, and the five `face_*` columns on `company_settings` — `face_recognition_enabled` defaulting to `false`, so recognition is off on every existing database until an admin turns it on. Adds `'face'` to `attendance_source`, which gives the existing column a third label without changing what `qr` or `manual` has ever meant; no existing row was rewritten and no existing column or table was dropped or renamed. |
 
-Nine migrations have been applied to the live Neon branch with `npm run db:migrate`, each one read
+Ten migrations have been applied to the live Neon branch with `npm run db:migrate`, each one read
 before it was run. One table has been dropped: `audit_entries`, at the owner's request, in `0008`.
 Before that no table had been dropped and no column renamed, and the only other destructive-looking
 statements are the two column drops in `0005`, which held data the app had never read. No employee or

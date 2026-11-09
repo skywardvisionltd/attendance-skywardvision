@@ -1,8 +1,10 @@
 import {
   CalendarDays,
+  Camera,
   ChartColumn,
   Building2,
   Contact,
+  FaceSlightlySmiling,
   Globe2,
   LayoutDashboard,
   ScanLine,
@@ -12,7 +14,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-export type NavItem = { href: string; label: string; icon: LucideIcon; exact?: boolean };
+export type NavItem = {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  exact?: boolean;
+  /** Rendered indented under the item above it — how a nested page shows in the rail. */
+  child?: boolean;
+};
 export type NavSection = { label: string; items: NavItem[] };
 
 /**
@@ -27,6 +36,9 @@ export const navSections: NavSection[] = [
       { href: "/dashboard/employees", label: "Employees", icon: Users },
       { href: "/dashboard/attendance", label: "Attendance", icon: CalendarDays },
       { href: "/dashboard/scanner", label: "QR scanner", icon: ScanLine },
+      // `exact` on the scanner itself: without it, the Faces page would light up both rows.
+      { href: "/dashboard/face-scanner", label: "Face scanner", icon: Camera, exact: true },
+      { href: "/dashboard/face-scanner/faces", label: "Faces", icon: FaceSlightlySmiling, child: true },
       { href: "/dashboard/reports", label: "Reports", icon: ChartColumn },
     ],
   },

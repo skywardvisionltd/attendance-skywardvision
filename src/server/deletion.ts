@@ -21,6 +21,7 @@ export type EmployeeDeletionCounts = {
   attendanceEvents: number;
   credentials: number;
   addresses: number;
+  faceProfiles: number;
 };
 
 /**
@@ -42,6 +43,8 @@ export async function readEmployeeDeletionCounts(
         sql<number>`(SELECT count(*)::int FROM qr_credentials WHERE employee_id = ${employeeId})`,
       addresses:
         sql<number>`(SELECT count(*)::int FROM employee_slugs WHERE employee_id = ${employeeId})`,
+      faceProfiles:
+        sql<number>`(SELECT count(*)::int FROM employee_face_profiles WHERE employee_id = ${employeeId})`,
     })
     .from(employees)
     .where(eq(employees.id, employeeId))
@@ -52,8 +55,13 @@ export async function readEmployeeDeletionCounts(
 
 /**
  * Removes one employee and everything that belongs to them: attendance history, QR credentials,
- * public profile, live share link, and every readable address they ever held. Runs as a single
- * transaction, so a failure part-way leaves the roster exactly as it was.
+ * face template, public profile, live share link, and every readable address they ever held. Runs
+ * as a single transaction, so a failure part-way leaves the roster exactly as it was.
+ *
+ * `face_recognition_logs` is deleted by employee rather than left to its `ON DELETE SET NULL`,
+ * because an anonymous row that still carries a similarity score against nobody is not a record
+ * worth keeping — and a person who has been removed from the roster should not leave a trail of
+ * biometric comparisons behind them.
  */
 export async function deleteEmployeePermanently(employeeId: string): Promise<void> {
   const [profile] = await getDb()
@@ -66,6 +74,8 @@ export async function deleteEmployeePermanently(employeeId: string): Promise<voi
     "attendance_events",
     "attendance_sessions",
     "qr_credentials",
+    "face_recognition_logs",
+    "employee_face_profiles",
     "employee_public_profiles",
     "employee_slugs",
   ].map((table) => ({
@@ -83,6 +93,22 @@ export async function deleteEmployeePermanently(employeeId: string): Promise<voi
   statements.push({ text: "DELETE FROM employees WHERE id = $1", params: [employeeId] });
 
   await runInTransaction(statements);
+}
+
+/**
+ * Destroys one face registration. The template goes with it — a stored biometric that has been
+ * "revoked" but can still be opened has not been revoked — while the employee, their attendance
+ * history and any face-sourced sessions they already earned all stay exactly as they were.
+ * `face_recognition_logs` keys on the employee, not the profile, so the attempts a person made
+ * remain as an ordinary operational record; none of them holds anything biometric.
+ * One statement, so the driver's implicit transaction already covers it.
+ */
+export async function removeFaceRegistration(profileId: string): Promise<boolean> {
+  const rows = await executeRows<{ employeeId: string }>(
+    sql`DELETE FROM employee_face_profiles WHERE id = ${profileId} RETURNING employee_id`,
+  );
+
+  return rows.length > 0;
 }
 
 /**
@@ -109,6 +135,8 @@ export type ResetTally = {
   attendanceSessions: number;
   attendanceEvents: number;
   credentials: number;
+  faceProfiles: number;
+  recognitionLogs: number;
   profiles: number;
   addresses: number;
   links: number;
@@ -123,6 +151,8 @@ export async function readResetTally(): Promise<ResetTally | null> {
       (SELECT count(*)::int FROM attendance_sessions)      AS "attendanceSessions",
       (SELECT count(*)::int FROM attendance_events)        AS "attendanceEvents",
       (SELECT count(*)::int FROM qr_credentials)           AS "credentials",
+      (SELECT count(*)::int FROM employee_face_profiles)   AS "faceProfiles",
+      (SELECT count(*)::int FROM face_recognition_logs)    AS "recognitionLogs",
       (SELECT count(*)::int FROM employee_public_profiles) AS "profiles",
       (SELECT count(*)::int FROM employee_slugs)           AS "addresses",
       (SELECT count(*)::int FROM share_tokens)             AS "links"`,
@@ -132,10 +162,10 @@ export async function readResetTally(): Promise<ResetTally | null> {
 }
 
 /**
- * Empties the company: roster, departments, attendance history, credentials, public profiles,
- * addresses and every share link. The administrator account, company settings and the directory
- * configuration survive — without them there is no way back in. Nothing else records that this
- * happened: `npm run db:backup` is the only copy of what went.
+ * Empties the company: roster, departments, attendance history, credentials, face templates and
+ * recognition attempts, public profiles, addresses and every share link. The administrator account,
+ * company settings and the directory configuration survive — without them there is no way back in.
+ * Nothing else records that this happened: `npm run db:backup` is the only copy of what went.
  */
 export async function resetCompanyData(): Promise<void> {
   // Children before parents. `departments` is last because `employees.department_id` points at it,
@@ -144,6 +174,8 @@ export async function resetCompanyData(): Promise<void> {
     "attendance_events",
     "attendance_sessions",
     "qr_credentials",
+    "face_recognition_logs",
+    "employee_face_profiles",
     "employee_public_profiles",
     "employee_slugs",
     "share_tokens",

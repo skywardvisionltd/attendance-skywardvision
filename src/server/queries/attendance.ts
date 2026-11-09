@@ -17,6 +17,7 @@ import {
 import { getDb } from "@/db/client";
 import { containsPattern } from "@/lib/like";
 import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
+import { type AttendanceSource } from "@/lib/attendance-source";
 import {
   admins,
   attendanceEvents,
@@ -39,8 +40,6 @@ export const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
   open: "Checked in",
   missing_check_out: "Missing check-out",
 };
-
-export type AttendanceSource = "qr" | "manual";
 
 export type AttendanceSession = {
   sessionId: string;

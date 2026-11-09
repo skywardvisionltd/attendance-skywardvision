@@ -33,7 +33,7 @@ export function SidebarNav({
             return (
               <Link
                 className={`group relative flex min-h-10 items-center gap-3 rounded-[8px] px-3 py-2 text-sm font-medium transition-colors ${
-                  collapsed ? "justify-center px-0" : ""
+                  collapsed ? "justify-center px-0" : item.child ? "pl-9 text-[13px]" : ""
                 } ${
                   active
                     ? "bg-navy-hover text-surface"

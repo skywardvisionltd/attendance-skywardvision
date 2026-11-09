@@ -234,6 +234,9 @@ const ADMIN_READS = [
   "/dashboard/settings",
   "/dashboard/settings/account",
   "/dashboard/scanner",
+  "/dashboard/face-scanner",
+  "/dashboard/face-scanner/faces",
+  "/dashboard/face-scanner/faces/new",
   "/api/employees/search?q=SV",
 ];
 for (const path of ADMIN_READS) {

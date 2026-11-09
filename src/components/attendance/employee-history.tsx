@@ -5,6 +5,7 @@ import { SessionStatusBadge } from "@/components/attendance/session-status";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Table, TableShell, Td, Th, THead, Tr } from "@/components/ui/table";
+import { attendanceSourceLabel } from "@/lib/attendance-source";
 import { clockInputValue, formatCalendarDate, formatClock, formatDuration } from "@/lib/time";
 import type { AttendanceSession } from "@/server/queries";
 
@@ -98,7 +99,7 @@ export function EmployeeHistory({
             </dl>
             <div className="flex items-center justify-between border-t border-line-soft pt-2.5">
               <span className="text-[11px] uppercase tracking-[0.1em] text-ink-faint">
-                {session.source === "qr" ? "QR scan" : "Marked by admin"}
+                {attendanceSourceLabel(session.source)}
               </span>
               <CorrectLink from={from} session={session} to={to} />
             </div>
@@ -151,7 +152,7 @@ export function EmployeeHistory({
                     </div>
                   </Td>
                   <Td className="hidden text-xs text-ink-soft xl:table-cell">
-                    {session.source === "qr" ? "QR scan" : "Marked by admin"}
+                    {attendanceSourceLabel(session.source)}
                   </Td>
                   <Td className="text-right">
                     <CorrectLink from={from} session={session} to={to} />

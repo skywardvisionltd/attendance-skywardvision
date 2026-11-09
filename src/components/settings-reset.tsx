@@ -18,6 +18,8 @@ const REMOVAL_ROWS: { key: keyof ResetTally; label: string }[] = [
   { key: "attendanceSessions", label: "Attendance days" },
   { key: "attendanceEvents", label: "Check-in/out events" },
   { key: "credentials", label: "QR credentials" },
+  { key: "faceProfiles", label: "Face registrations" },
+  { key: "recognitionLogs", label: "Recognition attempts" },
   { key: "profiles", label: "Public profiles" },
   { key: "addresses", label: "Public addresses" },
   { key: "links", label: "Active share links" },

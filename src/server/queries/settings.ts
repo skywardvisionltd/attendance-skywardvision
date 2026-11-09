@@ -13,6 +13,12 @@ export type Settings = {
   standardCheckOut: string;
   lateGraceMinutes: number;
   workingDays: string[];
+  /** Off until an administrator turns it on; installing a model is not the same as trusting it. */
+  faceRecognitionEnabled: boolean;
+  faceMatchThreshold: number;
+  faceAmbiguityMargin: number;
+  faceMaxImageSize: number;
+  faceFrameIntervalMs: number;
 };
 
 const columns = {
@@ -22,6 +28,11 @@ const columns = {
   standardCheckOut: companySettings.standardCheckOut,
   lateGraceMinutes: companySettings.lateGraceMinutes,
   workingDays: companySettings.workingDays,
+  faceRecognitionEnabled: companySettings.faceRecognitionEnabled,
+  faceMatchThreshold: companySettings.faceMatchThreshold,
+  faceAmbiguityMargin: companySettings.faceAmbiguityMargin,
+  faceMaxImageSize: companySettings.faceMaxImageSize,
+  faceFrameIntervalMs: companySettings.faceFrameIntervalMs,
 };
 
 /** Sensible defaults until the admin writes the singleton row; never fabricated figures. */
@@ -32,6 +43,11 @@ const fallback: Settings = {
   standardCheckOut: "17:00",
   lateGraceMinutes: 10,
   workingDays: ["mon", "tue", "wed", "thu", "fri"],
+  faceRecognitionEnabled: false,
+  faceMatchThreshold: 0.45,
+  faceAmbiguityMargin: 0.06,
+  faceMaxImageSize: 640,
+  faceFrameIntervalMs: 900,
 };
 
 export async function getSettings(): Promise<Settings> {

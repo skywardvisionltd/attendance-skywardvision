@@ -3,6 +3,7 @@ import { eq, sql, type SQL } from "drizzle-orm";
 import { executeRows, getDb } from "@/db/client";
 import { attendanceSessions, employees } from "@/db/schema";
 import { formatDuration, formatInstant } from "@/lib/time";
+import type { AttendanceSource } from "@/lib/attendance-source";
 import type { Settings } from "@/server/queries/settings";
 import { isLateInstant } from "@/server/queries/attendance";
 
@@ -108,7 +109,7 @@ export async function markCheckIn(input: {
   adminId: string;
   workDate: string;
   occurredAt: Date;
-  source: "qr" | "manual";
+  source: AttendanceSource;
   credentialId?: string | null;
 }): Promise<CheckInOutcome> {
   const { employeeId, settings, adminId, workDate, occurredAt, source } = input;

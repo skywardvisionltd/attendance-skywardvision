@@ -223,6 +223,83 @@ Four more asks on the same work, all small.
   `_qa_owner_pass` now write one probe session for their own run and delete it again, and
   `docs/deployment.md` §7 carries fresh cold/warm numbers.
 
+### Face recognition module — engine-independent parts done, recognition pending the owner's model
+
+The brief asked for a production face module extending the existing portal, on top of a local
+InsightFace checkout. Two premises in it did not survive contact with this machine, and both were
+reported before anything was built rather than papered over:
+
+- **No local InsightFace repository exists here.** The working tree, the Downloads folder and the
+  common clone locations were searched; there is no checkout, no Python environment holding
+  `insightface`, and no `.onnx` weights. The brief's own instruction was to report the exact missing
+  dependency rather than silently substitute another implementation, so nothing was swapped in: no
+  hosted vision API, no paid service, no model downloaded during this work.
+- **Employees have no username.** The requested Faces table column cannot exist — `employees` has a
+  code, a name, and optional email/phone, and admins are the only accounts with usernames. The column
+  was left out rather than filled with the email or invented.
+
+The owner then chose the architecture — inference in the browser, in this same app, so a camera frame
+never leaves the device — and the scope for this pass: *"Schema + pages now"*, accepting a visibly
+"engine not connected" state until authorized weights arrive.
+
+What that produced, all of it live against the real branch and none of it simulated:
+
+- **Schema, additive only.** `0009_shocking_peter_quill.sql` creates `employee_face_profiles` and
+  `face_recognition_logs`, the `face_profile_status` and `face_recognition_result` enums, five
+  `face_*` columns on `company_settings` (with `face_recognition_enabled` defaulting to **false**), and
+  adds `'face'` to `attendance_source`. No existing column, row or meaning was changed.
+- **Biometrics at rest.** `FACE_TEMPLATE_KEY` (a fourth secret, `npm run face:key`) seals templates
+  with AES-256-GCM; match tickets are signed with an HKDF-derived sibling key. An embedding is opened
+  only inside a recognition request on the server and never reaches a client payload, an export, a
+  public page or a log line. No image is ever stored — the enrollment review step repaints captured
+  frames into a `<canvas>` rather than encoding a JPEG that would survive the rejection.
+- **Recognition and approval stay two operations.** `recognizeFaceAction` compares, refuses to guess
+  when two employees are within the ambiguity margin, and returns a sealed ticket; only
+  `approveFaceAttendanceAction` writes attendance, through the same `markCheckIn` / `markCheckOut` the
+  QR scanner uses, so the unique index on `(employee_id, work_date)` does the duplicate handling. A
+  match never marks anyone.
+- **Faces screen** (`/dashboard/face-scanner/faces`): four summary cards counted by the database,
+  name/code/department/registration/roster-status filters, a sortable paginated table with the
+  registration state, sample count and dates, and per-row view, re-register, disable-or-enable and
+  delete. The delete is the portal's fifth irreversible action: it counts, it asks for the password,
+  and `removeFaceRegistration()` destroys the template only.
+- **Five-step registration flow** (`/dashboard/face-scanner/faces/new`): pick the employee, open the
+  camera, capture several samples with real quality measurements taken off the pixel data (luminance,
+  contrast, frame size) and a hard refusal of 0-face or multi-face frames, review them, then save —
+  gated on an in-person consent tick that is stored before any template exists.
+- **Face Scanner** (`/dashboard/face-scanner`): camera and engine status, the company clock, CHECK-IN
+  and CHECK-OUT tabs that never auto-switch, a confirmation dialog that shows who the template thinks
+  it found and what today's attendance already says, and a recent-face-activity list reading
+  `attendance_sessions` where `source = 'face'` — the same table a QR scan writes to, so the dashboard,
+  reports, CSV, XLSX and PDF all pick face days up without a single change to their queries.
+- **Settings → Face recognition** (`/dashboard/settings#face-recognition`): its own form and its own
+  action, so the company preferences and the biometric ones never overwrite each other; threshold,
+  ambiguity margin, frame size, interval and the on-switch, with the two lists of file paths and of
+  what the feature does not do printed beside them.
+- **`docs/face-recognition.md`** owns the architecture, the model-supply policy (the owner's own
+  authorized checkout is the only source; nothing in this repository downloads a model, links to a
+  weight repository, or bundles a copy), the uncalibrated-threshold and no-liveness limitations, the
+  provenance table to complete, the hardware test matrix, and the Vercel record: Python InsightFace
+  cannot run on the platform, which is exactly why inference was moved to the browser.
+- No liveness detection exists and none was invented: no blink prompt, no head-pose "challenge", no
+  timing check presented as anti-spoofing. The UI and the docs both say the portal cannot tell a
+  person from a photograph, and that the approval click is the mitigation.
+
+**What was actually run after it was built**, on 9 November against one production build served on
+`:3212` — `npm run typecheck` 0 errors, `npm run lint` silent, `npm run build` exit 0 with 36 route
+entries (the three new face routes prerender as `◐`), the fourteen non-browser suites green in one
+chain (`.qa/regression-face.log`) and the four browser suites green one at a time.
+`_qa_security_probes` re-ran with the three face routes added to its `ADMIN_READS` list — 198
+assertions, 1 skip, 0 problems — so anonymous and forged-cookie reads of each new admin page are now
+measured against the rendered body, not reasoned about. Two things that ran produced were investigated
+rather than rerolled: a viewport pass that reported 50 of 140 measurements failing was a stale
+`next start` process serving chunks from underneath a newer build, and three failures in
+`_qa_phase4_docs` inside one chain run did not reproduce alone or in the next chain run, with no
+evidence captured for the cause. `_qa_owner_pass` exercises no face control, and cannot until
+a model exists, so the password gate in front of the face delete has never been driven in a browser.
+`removeFaceRegistration()` was moved from `faces.ts` into `deletion.ts` while keeping it one statement,
+so the rule that destructive SQL lives in one file is true without an exception written beside it.
+
 ### Phase 5 — not planned
 
 Object storage for photographs, deployment performed rather than prepared, log retention. Nothing

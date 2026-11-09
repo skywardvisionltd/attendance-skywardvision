@@ -16,8 +16,9 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`architecture.md
 | --- | --- |
 | Node ≥ 20 (the build was measured on the version in §7) | `package.json` has no engines field yet — state it in the host |
 | A Neon project and branch | `neon init` writes `.neon` and `.env.local`; both are git-ignored |
-| The eleven tables, in migration order | `drizzle/0000…0008`, applied by `npm run db:migrate` — `0008` drops `audit_entries`, so the set is eleven tables, not twelve |
-| Six environment variables | §2 |
+| The thirteen tables, in migration order | `drizzle/0000…0009`, applied by `npm run db:migrate` — `0008` drops `audit_entries`, `0009` adds the two face tables additively and widens `attendance_source` |
+| Seven environment variables | §2 |
+| Two ONNX model files, **only if face recognition is to run** | `public/models/`, supplied by the owner — see [`face-recognition.md`](face-recognition.md) §3. Nothing downloads them. |
 | TLS in front of the process | §5; HSTS is only sent when the proxy says `x-forwarded-proto: https` |
 | One admin account | `npm run admin:create` — there is no signup, no seed, and no default password anywhere |
 
@@ -37,6 +38,7 @@ module reads these variables into a response.
 | `AUTH_SECRET` | yes | signs `sv_session` and `sv_share`, and salts the address/identifier buckets | `session.ts` and `share-access.ts` throw with a message naming the variable |
 | `QR_CREDENTIAL_KEY` | yes | AES-256-GCM key sealing QR credential tokens; `npm run qr:key` writes one | a credential cannot be re-displayed or opened |
 | `SHARE_TOKEN_KEY` | yes | AES-256-GCM key sealing share tokens; `npm run share:key` writes one | an existing link cannot be opened for copying |
+| `FACE_TEMPLATE_KEY` | yes, to use face recognition | AES-256-GCM key sealing face templates at rest, plus the HKDF secret match tickets are signed with; `npm run face:key` writes one | enrollment and recognition both refuse to run. Rotating it orphans every stored template — the people must re-register |
 | `APP_URL` | **yes in production** | absolute origin every share address is built on | links fall back to the request origin, which behind a proxy can be an internal host |
 | `LOG_LEVEL` | no | `debug`…`critical`, default `info` | defaults to `info` |
 | `LOG_ENABLED` | no | `0` silences the operational log | logging is on |
@@ -121,22 +123,23 @@ Neon's own restore window, is the only account of what is being undone.
 
 `npm run build` and `npm run start` against this branch on 9 November 2026, production mode, Node
 v26.12.1, Next 16.4.5 (Turbopack), Windows, the linked Neon branch, one client on loopback. This is
-the first measurement of the build the Activity History removal produced; the route table no longer
-carries `/dashboard/audit-logs`.
+the measurement of the build that carries the face module; the numbers in the previous release note
+were taken before it.
 
 **Checks before the build.** `npm run typecheck` — 0 errors. `npm run lint` — silent, 0 warnings.
 
-**The build** (`.qa/build-final.log`): Turbopack compiled in 4.7 s, the type check finished in 9.7 s
-and 28 static pages generated in 1.997 s. The route table prints 33 entries — 21 partial-prerendered
-shells that stream their data from Neon (`◐`), 10 handlers rendered on demand (`ƒ`: `/`, which awaits
-`connection()` so the directory gate is answered per request, the two API routes, `/api/health` and the
-six export/download routes), 2 fully static (`○`: `/icon.svg`, `/_not-found`).
-On disk the deployable parts are `.next/server` 52 MB and `.next/static` 1.7 MB; the 2.2 GB
+**The build** (`.qa/build-face.log`): Turbopack compiled in 9.8 s and 31 static generations finished in
+2.0 s. The route table prints 36 entries — 24 partial-prerendered shells that stream their data from
+Neon (`◐`), 10 handlers rendered on demand (`ƒ`: `/`, which awaits `connection()` so the directory gate
+is answered per request, the two API routes, `/api/health` and the six export/download routes), 2 fully
+static (`○`: `/icon.svg`, `/_not-found`). The three new `◐` rows are `/dashboard/face-scanner`,
+`/dashboard/face-scanner/faces` and `/dashboard/face-scanner/faces/new`.
+On disk the deployable parts are `.next/server` 55 MB and `.next/static` 1.8 MB; the 2.2 GB
 `.next/dev` directory is Turbopack's development cache and never ships.
 
-**The server**: `next start -p 3210` reported `Ready in 478ms` and settled at ~169 MB resident.
+**The server**: `npx next start -p 3212` reported `Ready in 544ms`.
 
-**One cold request per surface, then a warm one** (`scripts/_measure_cold.mts`, `.qa/cold-final.log`).
+**One cold request per surface, then a warm one** (`scripts/_measure_cold.mts`, `.qa/cold-face.log`).
 Share addresses are opened by the script for the run and closed again afterwards, so the table names
 the routes rather than the links. The branch holds no attendance at the moment of the run, so the
 summary, PDF and CSV rows measure the shape of an empty result rather than a working day's worth of
@@ -144,36 +147,46 @@ rows:
 
 | surface | cold | warm | status | body |
 | --- | --- | --- | --- | --- |
-| `/login` | 1921 ms | 391 ms | 200 | 28 KB |
-| `/api/health` | 480 ms | 355 ms | 200 | 0 KB |
-| `/p/<address that does not resolve>` | 180 ms | 39 ms | 200 | 26 KB |
-| `/p/<published profile>` | 1128 ms | 1197 ms | 200 | 35 KB |
-| `/p/<profile>/attendance` | 4729 ms | 6473 ms | 200 | 43 KB |
-| `/directory/<token>` | 2535 ms | 1728 ms | 200 | 78 KB |
-| `/dashboard` | 2168 ms | 1858 ms | 200 | 134 KB |
-| `/dashboard/employees` | 1204 ms | 5955 ms | 200 | 381 KB |
-| employee card PDF | 3144 ms | 8974 ms | 200 | 38 KB |
-| public profile PDF | 3759 ms | 3243 ms | 200 | 30 KB |
-| attendance history CSV | 1290 ms | 1544 ms | 200 | 0 KB |
-| report CSV | 1023 ms | 1360 ms | 200 | 0 KB |
-| public attendance PDF | 2522 ms | 2075 ms | 200 | 30 KB |
+| `/login` | 1666 ms | 382 ms | 200 | 28 KB |
+| `/api/health` | 338 ms | 340 ms | 200 | 0 KB |
+| `/p/<address that does not resolve>` | 40 ms | 33 ms | 200 | 26 KB |
+| `/p/<published profile>` | 2569 ms | 1113 ms | 200 | 35 KB |
+| `/p/<profile>/attendance` | 2052 ms | 1920 ms | 200 | 43 KB |
+| `/directory/<token>` | 1093 ms | 1237 ms | 200 | 78 KB |
+| `/dashboard` | 1562 ms | 1518 ms | 200 | 138 KB |
+| `/dashboard/employees` | 1229 ms | 1085 ms | 200 | 385 KB |
+| `/dashboard/face-scanner` | 832 ms | 797 ms | 200 | 81 KB |
+| `/dashboard/face-scanner/faces` | 1318 ms | 1336 ms | 200 | 489 KB |
+| `/dashboard/face-scanner/faces/new` | 968 ms | 998 ms | 200 | 75 KB |
+| employee card PDF | 3448 ms | 2141 ms | 200 | 38 KB |
+| public profile PDF | 3139 ms | 3355 ms | 200 | 30 KB |
+| attendance history CSV | 1431 ms | 1602 ms | 200 | 0 KB |
+| report CSV | 11491 ms | 1187 ms | 200 | 0 KB |
+| public attendance PDF | 2601 ms | 2214 ms | 200 | 30 KB |
 
-What the numbers say: this run is noisier than the one before it — three warm readings came out
-slower than their cold ones, by up to five seconds, on a loopback client with nothing else competing.
-Read the cold column as the shape of each surface and treat individual figures as indicative only;
-the earlier run's floor of roughly a quarter of a second per Neon round trip still holds, and the
-closed-link page remains the fastest thing here at 39 ms. Deployed in the same region as the branch,
-the pages should fall towards that floor.
+What the numbers say: the three face routes land inside the same band as the rest of the admin side —
+the scanner at 832 ms and the registration flow at 968 ms are among the quicker pages here, and neither
+reads more than it has to. `/dashboard/face-scanner/faces` is the largest body on the portal at 489 KB,
+because one request carries the four counts, the filter controls and every registration row; it answers
+in 1.3 s on a branch with nothing enrolled, and that is the figure to re-read once people are enrolled.
+`report CSV` produced this run's outlier: 11.5 s cold against 1.2 s warm, where the same row measured
+1023 ms cold in the pre-face run. Nothing in the face module touches the report export, and the warm
+figure is unchanged, so this is being recorded as an unexplained first-touch spike rather than a
+property of the export — re-measure it before quoting either number. Read the cold column as the shape of each
+surface and treat individual figures as indicative only; the floor of roughly a quarter of a second per
+Neon round trip still holds, and the closed-link page remains the fastest thing here at 33 ms. Deployed
+in the same region as the branch, the pages should fall towards that floor.
 
 What these numbers are not: a load test (one client, one request each, no concurrency), a TLS
 measurement (loopback HTTP, so HSTS and the proxy path in §5 stay unverified locally), or a CDN
 measurement (there is no CDN). The PDF rows include document assembly and the photograph fetch, so
 they are the honest cost of a download rather than of a page view.
 
-**The security probes re-run against this production server** answered 192 pass and 1 skip out of the
-193 assertions (`.qa/probes-prod.log`); the skip is the retired-employee check, which the suite
-declines when no retired person is on the branch, and the directory disable/enable round-trip ran this
-time because a directory link was live when it started.
+**The security probes re-run against this production server** answered 198 pass and 1 skip out of the
+199 assertions (`.qa/probes-face.log`); the skip is the retired-employee check, which the suite
+declines when no retired person is on the branch. `ADMIN_READS` gained the three face routes, so each
+of them is now checked anonymously and with a forged cookie for anything in the body that could only
+come from a query.
 
 ## 8. Going live — the short version
 

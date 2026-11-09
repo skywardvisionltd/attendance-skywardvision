@@ -5,6 +5,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  real,
   smallint,
   text,
   timestamp,
@@ -28,8 +29,38 @@ export const attendanceSessionStatus = pgEnum("attendance_session_status", [
   "complete",
 ]);
 
-/** How a session was produced: a scanned credential, or the admin typing a search result. */
-export const attendanceSource = pgEnum("attendance_source", ["qr", "manual"]);
+/**
+ * How a session was produced: a scanned credential, the admin typing a search result, or an
+ * approved face match. All three write the same `attendance_sessions` row; the value only records
+ * which door the person came through.
+ */
+export const attendanceSource = pgEnum("attendance_source", ["qr", "manual", "face"]);
+
+/**
+ * State of one employee's face registration. A person with no row at all is simply "not
+ * registered" — that is the absence of a record, so it is never stored as a status. `pending` and
+ * `failed` are enrollment attempts that did not produce a usable template; `disabled` keeps the
+ * template on file but stops it being matched.
+ */
+export const faceProfileStatus = pgEnum("face_profile_status", [
+  "registered",
+  "pending",
+  "failed",
+  "disabled",
+]);
+
+/**
+ * Outcome of one recognition attempt, including the ones that produced no attendance. `employee_id`
+ * is null for every result except `matched`, so a failed attempt can never be read as an identity.
+ */
+export const faceRecognitionResult = pgEnum("face_recognition_result", [
+  "matched",
+  "unknown",
+  "ambiguous",
+  "low_confidence",
+  "multiple_faces",
+  "quality_rejected",
+]);
 
 /** Which side of a share link a `share_tokens` row opens. */
 export const shareKind = pgEnum("share_kind", ["profile", "directory"]);
@@ -83,6 +114,17 @@ export const companySettings = pgTable(
       .array()
       .notNull()
       .default(["mon", "tue", "wed", "thu", "fri"]),
+    // Face recognition ships switched off. Nothing about installing a model turns it on by itself.
+    faceRecognitionEnabled: boolean("face_recognition_enabled").notNull().default(false),
+    // Lowest cosine similarity an approval dialog may open on. A starting value, not a calibrated
+    // one — see docs/face-recognition.md before treating a match above it as an identity.
+    faceMatchThreshold: real("face_match_threshold").notNull().default(0.45),
+    // How far the best candidate must stand clear of the runner-up, or the attempt is ambiguous.
+    faceAmbiguityMargin: real("face_ambiguity_margin").notNull().default(0.06),
+    // Frames are downscaled to this square before anything is encoded, both ways.
+    faceMaxImageSize: integer("face_max_image_size").notNull().default(640),
+    // Shortest gap between two recognition requests from one scanner.
+    faceFrameIntervalMs: integer("face_frame_interval_ms").notNull().default(900),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -195,6 +237,56 @@ export const qrCredentials = pgTable(
 );
 
 /**
+ * One employee's face registration. The template *is* the biometric, so it is stored only sealed
+ * under `FACE_TEMPLATE_KEY`: the clear text never reaches this table, a client payload or a log
+ * line. One row per employee, holding every sample that produced the registration — that is what
+ * lets a re-registration replace the whole identity at once instead of leaving a second one
+ * beside it. Deleting destroys the row rather than marking it; a biometric that is still readable
+ * has not been revoked.
+ */
+export const employeeFaceProfiles = pgTable(
+  "employee_face_profiles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    employeeId: uuid("employee_id")
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    /** Sealed JSON array of normalized embeddings. Null while an attempt is pending or failed. */
+    templateCiphertext: text("template_ciphertext"),
+    templateIv: text("template_iv"),
+    templateTag: text("template_tag"),
+    // Length of one embedding, so a model change shows up as a mismatch instead of a wrong match.
+    embeddingDim: integer("embedding_dim"),
+    modelId: text("model_id"),
+    modelVersion: text("model_version"),
+    status: faceProfileStatus("status").notNull().default("pending"),
+    sampleCount: integer("sample_count").notNull().default(0),
+    // Detection scores and capture conditions only — never an image, never an embedding.
+    quality: jsonb("quality").notNull().default({}),
+    /** When the admin confirmed the employee was informed, written before any template exists. */
+    consentConfirmedAt: timestamp("consent_confirmed_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    enrolledByAdminId: uuid("enrolled_by_admin_id").references(() => admins.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    registeredAt: timestamp("registered_at", { withTimezone: true, mode: "date" }),
+    disabledAt: timestamp("disabled_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    uniqueIndex("employee_face_profiles_employee_unique").on(table.employeeId),
+    index("employee_face_profiles_status_idx").on(table.status),
+  ],
+);
+
+/**
  * The check-in / check-out pair for one employee in one company-local work date. This is the
  * current-state projection; `attendance_events` stays the append-only history behind it.
  */
@@ -281,6 +373,44 @@ export const attendanceEvents = pgTable(
     ),
     index("attendance_events_occurred_idx").on(table.occurredAt),
     index("attendance_events_session_idx").on(table.sessionId),
+  ],
+);
+
+/**
+ * Every recognition attempt the scanner made, including the ones that produced no attendance. The
+ * sessions table already records a successful face check-in; this records the attempts that never
+ * became one — an unknown face, a match inside the ambiguity margin, two people in frame. No
+ * template, embedding or frame is kept here, and a row that did not match names nobody.
+ */
+export const faceRecognitionLogs = pgTable(
+  "face_recognition_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    employeeId: uuid("employee_id").references(() => employees.id, {
+      onDelete: "set null",
+    }),
+    result: faceRecognitionResult("result").notNull(),
+    /** Cosine similarity of the best candidate, not a probability and not a certainty. */
+    confidence: real("confidence"),
+    /** How far the best candidate stood clear of the runner-up when two were in range. */
+    margin: real("margin"),
+    modelVersion: text("model_version"),
+    /** Opaque id one browser scanner run stamps on its own requests, so attempts group together. */
+    scannerId: text("scanner_id"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("face_recognition_logs_occurred_idx").on(table.occurredAt),
+    index("face_recognition_logs_employee_occurred_idx").on(
+      table.employeeId,
+      table.occurredAt,
+    ),
+    // The rows an operator wants to look at are the ones that did not end in a match.
+    index("face_recognition_logs_result_occurred_idx")
+      .on(table.result, table.occurredAt)
+      .where(sql`${table.result} <> 'matched'`),
   ],
 );
 

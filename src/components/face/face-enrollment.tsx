@@ -1,0 +1,615 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  CameraOff,
+  CircleCheck,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  ShieldQuestion,
+  TriangleAlert,
+  UserRound,
+} from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/field";
+import { LoadingState } from "@/components/ui/states";
+import { EngineNotice } from "@/components/face/engine-notice";
+import { loadFaceEngine, type EngineStatus, type FaceEngine } from "@/components/face/face-engine";
+import { CAMERA_COPY, useFaceCamera } from "@/components/face/use-face-camera";
+import { enrollFaceAction, type FaceFormState } from "@/server/actions/faces";
+
+const TARGET_SAMPLES = 6;
+const MIN_SAMPLES = 3;
+/** Frames are resized to this before analysis; the engine never sees more pixels than it needs. */
+const CAPTURE_WIDTH = 480;
+
+/** Quality here means "is this frame usable as a template", never "is this a live person". */
+type SampleQuality = { luminance: number; contrast: number; width: number; height: number };
+
+type Sample = {
+  /** Held in memory for this review only: never uploaded, never logged, gone when the page closes. */
+  frame: ImageData;
+  embedding: number[];
+  quality: SampleQuality;
+};
+
+type Hit = {
+  id: string;
+  fullName: string;
+  employeeCode: string;
+  designation: string | null;
+  departmentName: string | null;
+  photoUrl: string | null;
+  status: "active" | "inactive";
+};
+
+const STEPS = [
+  { label: "Employee", hint: "Who is being registered" },
+  { label: "Camera", hint: "Framing and lighting" },
+  { label: "Capture", hint: `Up to ${TARGET_SAMPLES} samples` },
+  { label: "Review", hint: "What would be stored" },
+  { label: "Save", hint: "Consent, then write" },
+] as const;
+
+export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
+  const router = useRouter();
+  const [step, setStep] = useState(1);
+  const [employee, setEmployee] = useState<Hit | null>(preselected);
+  const [engine, setEngine] = useState<EngineStatus | null>(null);
+  const [samples, setSamples] = useState<Sample[]>([]);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [saving, setSaving] = useState<FaceFormState | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  const { status: camera, videoRef, start, stopScanning, grabFrame } = useFaceCamera();
+  const capturingRef = useRef(false);
+
+  useEffect(() => {
+    void loadFaceEngine().then(setEngine);
+  }, []);
+
+  const engineReady = engine?.kind === "ready";
+
+  /** Real measurements from the frame: enough light, enough range, face-sized subject. */
+  const analyse = useCallback((frame: ImageData): SampleQuality => {
+    const { data } = frame;
+    let sum = 0;
+    let square = 0;
+    const count = data.length / 4;
+
+    for (let index = 0; index < data.length; index += 4) {
+      // Rec. 601 luma, which is what a camera's own brightness control is closest to.
+      const level = 0.299 * data[index]! + 0.587 * data[index + 1]! + 0.114 * data[index + 2]!;
+      sum += level;
+      square += level * level;
+    }
+
+    const mean = sum / count;
+    return {
+      luminance: Math.round(mean),
+      contrast: Math.round(Math.sqrt(Math.max(0, square / count - mean * mean))),
+      width: frame.width,
+      height: frame.height,
+    };
+  }, []);
+
+  const captureOne = useCallback(
+    async (activeEngine: FaceEngine) => {
+      const frame = grabFrame(CAPTURE_WIDTH);
+      if (!frame) {
+        setCaptureError("The camera has not produced a frame yet. Wait a moment and try again.");
+        return;
+      }
+
+      const faces = await activeEngine.countFaces(frame);
+      if (faces === 0) {
+        setCaptureError("No face was found in this frame. Sit facing the camera, in even light.");
+        return;
+      }
+      if (faces > 1) {
+        setCaptureError("More than one face was in frame. Only the employee being registered should be there.");
+        return;
+      }
+
+      const quality = analyse(frame);
+      if (quality.luminance < 40 || quality.luminance > 225) {
+        setCaptureError(
+          quality.luminance < 40
+            ? "This frame is too dark to store as a template. Add light and try again."
+            : "This frame is over-lit or back-lit. Try again with the light in front of the face.",
+        );
+        return;
+      }
+      if (quality.contrast < 20) {
+        setCaptureError("This frame has almost no contrast — check the lens is clean and uncovered.");
+        return;
+      }
+
+      const embedding = await activeEngine.embed(frame);
+      if (embedding.length !== activeEngine.identity.embeddingDim) {
+        setCaptureError(
+          `The engine returned ${embedding.length} values but reports itself as ${activeEngine.identity.embeddingDim}-detailed. Nothing was stored.`,
+        );
+        return;
+      }
+
+      setCaptureError(null);
+      setSamples((current) =>
+        current.length >= TARGET_SAMPLES
+          ? current
+          : [...current, { frame, embedding: Array.from(embedding), quality }],
+      );
+    },
+    [analyse, grabFrame],
+  );
+
+  /**
+   * A bounded burst: one pass per slot, spaced so the employee can blink and shift slightly. The
+   * list itself decides whether a frame still fits, so a burst can never overrun the target.
+   */
+  const captureBurst = useCallback(async () => {
+    if (engine?.kind !== "ready" || capturingRef.current) return;
+    capturingRef.current = true;
+    setCaptureError(null);
+
+    try {
+      for (let index = 0; index < TARGET_SAMPLES; index += 1) {
+        await captureOne(engine.engine);
+        await new Promise((resolve) => window.setTimeout(resolve, 900));
+      }
+    } finally {
+      capturingRef.current = false;
+    }
+  }, [captureOne, engine]);
+
+  const save = () => {
+    if (!employee || samples.length < MIN_SAMPLES || engine?.kind !== "ready") return;
+
+    startTransition(async () => {
+      const data = new FormData();
+      data.set("employeeId", employee.id);
+      data.set("consentConfirmed", "true");
+      data.set("modelId", engine.engine.identity.modelId);
+      data.set("modelVersion", engine.engine.identity.modelVersion);
+      data.set("embeddingDim", String(engine.engine.identity.embeddingDim));
+      data.set("samplesJson", JSON.stringify(samples.map((sample) => sample.embedding)));
+
+      const result = await enrollFaceAction({ ok: false }, data);
+      setSaving(result);
+      if (result.ok) {
+        // The thumbnails and embeddings live only in this component; leaving drops them with it.
+        stopScanning();
+        router.push("/dashboard/face-scanner/faces?saved=1");
+      }
+    });
+  };
+
+  const canAdvance =
+    step === 1 ? Boolean(employee) : step === 2 ? camera === "live" : step === 3 ? samples.length >= MIN_SAMPLES : step === 4 ? consent : false;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <ol className="flex flex-wrap items-stretch gap-1.5" aria-label="Enrollment progress">
+        {STEPS.map((entry, index) => {
+          const number = index + 1;
+          const state = number < step ? "done" : number === step ? "current" : "todo";
+          return (
+            <li
+              className={`flex min-w-0 flex-1 flex-col gap-0.5 rounded-[10px] border px-3 py-2 ${
+                state === "current"
+                  ? "border-cyan/30 bg-cyan-tint"
+                  : state === "done"
+                    ? "border-positive/25 bg-positive-tint"
+                    : "border-line bg-surface"
+              }`}
+              key={entry.label}
+            >
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-soft">
+                {state === "done" ? (
+                  <CircleCheck className="size-3.5 text-positive" aria-hidden />
+                ) : (
+                  <span className="numeric">{number}.</span>
+                )}
+                {entry.label}
+              </span>
+              <span className="truncate text-xs text-ink-faint">{entry.hint}</span>
+            </li>
+          );
+        })}
+      </ol>
+
+      {step === 1 ? (
+        <EmployeeStep
+          employee={employee}
+          onPick={(value) => {
+            setEmployee(value);
+            setSamples([]);
+          }}
+        />
+      ) : null}
+
+      {step === 2 && employee ? (
+        <div className="flex flex-col gap-4">
+          <SelectedEmployee employee={employee} />
+
+          <div className="relative overflow-hidden rounded-[12px] border border-line bg-navy shadow-card">
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              className={`block aspect-[4/3] w-full -scale-x-100 bg-navy object-contain ${
+                camera === "live" ? "" : "opacity-0"
+              }`}
+            />
+            {camera !== "live" ? (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+                {camera === "starting" ? (
+                  <Camera className="size-9 animate-pulse text-cyan" aria-hidden />
+                ) : (
+                  <CameraOff className="size-9 text-surface/60" aria-hidden />
+                )}
+                <p className="text-sm font-semibold text-surface">{CAMERA_COPY[camera].title}</p>
+                <p className="max-w-sm text-xs leading-relaxed text-surface/70">
+                  {CAMERA_COPY[camera].body}
+                </p>
+              </div>
+            ) : (
+              <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span className="block size-[min(52vw,13rem)] rounded-full border-[3px] border-surface/80 shadow-[0_0_0_9999px_rgba(16,23,39,0.45)]" />
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {camera === "live" ? (
+              <Button onClick={stopScanning} variant="secondary">
+                <CameraOff className="size-4" aria-hidden />
+                Stop camera
+              </Button>
+            ) : (
+              <Button disabled={camera === "starting"} onClick={() => void start()}>
+                <Camera className="size-4" aria-hidden />
+                Start camera
+              </Button>
+            )}
+            <p className="text-xs leading-relaxed text-ink-soft">
+              Shoulders and both eyebrows inside the circle, the face roughly 30–60 cm from the lens,
+              light in front of the person rather than behind them.
+            </p>
+          </div>
+
+          {!engineReady ? <EngineNotice enabled engine={engine} /> : null}
+        </div>
+      ) : null}
+
+      {step === 3 && employee ? (
+        <div className="flex flex-col gap-4">
+          <SelectedEmployee employee={employee} />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={!engineReady || camera !== "live" || samples.length >= TARGET_SAMPLES}
+              onClick={() => void captureBurst()}
+            >
+              {engineReady ? (
+                <><RefreshCw className="size-4" aria-hidden />Capture samples</>
+              ) : (
+                <><ShieldQuestion className="size-4" aria-hidden />Engine not connected</>
+              )}
+            </Button>
+            {samples.length > 0 ? (
+              <Button onClick={() => setSamples([])} size="sm" variant="ghost">
+                Discard {samples.length} capture{samples.length === 1 ? "" : "s"}
+              </Button>
+            ) : null}
+            <p className="text-xs text-ink-soft">
+              {samples.length} of {TARGET_SAMPLES} usable frames · at least {MIN_SAMPLES} needed
+            </p>
+          </div>
+
+          {captureError ? (
+            <p className="flex items-start gap-2 rounded-[8px] border border-negative/25 bg-negative-tint px-3.5 py-2.5 text-sm text-navy">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-negative" aria-hidden />
+              {captureError}
+            </p>
+          ) : null}
+
+          {!engineReady ? <EngineNotice enabled engine={engine} /> : null}
+
+          <SampleStrip samples={samples} />
+        </div>
+      ) : null}
+
+      {step === 4 ? (
+        <div className="flex flex-col gap-4">
+          <p className="text-sm leading-relaxed text-ink">
+            These {samples.length} frames are what the registration would be built from. Review them
+            before saving: what is kept afterwards is the numbers below, not the pictures, and the
+            pictures are discarded the moment this page is left.
+          </p>
+          <SampleStrip samples={samples} />
+          <ul className="flex flex-col gap-1.5 rounded-[8px] bg-canvas px-3.5 py-3 text-xs text-ink-soft">
+            {samples.map((sample, index) => (
+              <li className="numeric flex flex-wrap gap-x-4" key={index}>
+                <span>sample {index + 1}</span>
+                <span>{sample.embedding.length} values</span>
+                <span>brightness {sample.quality.luminance}</span>
+                <span>contrast {sample.quality.contrast}</span>
+                <span>
+                  {sample.quality.width}×{sample.quality.height}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs leading-relaxed text-ink-faint">
+            Quality figures are measurements of these frames, not a liveness check. This portal does
+            not claim to detect a photograph held up to the camera; see the settings page for what
+            protection does exist.
+          </p>
+        </div>
+      ) : null}
+
+      {step === 5 && employee ? (
+        <div className="flex flex-col gap-4">
+          <SelectedEmployee employee={employee} />
+
+          <label className="flex items-start gap-3 rounded-[12px] border border-line bg-surface p-4 shadow-card">
+            <input
+              checked={consent}
+              className="mt-0.5 size-4 shrink-0 accent-cyan"
+              onChange={(event) => setConsent(event.currentTarget.checked)}
+              type="checkbox"
+            />
+            <span className="text-sm leading-relaxed text-ink">
+              <span className="font-semibold text-navy">
+                {employee.fullName} has been told, in person, what this registers
+              </span>{" "}
+              — a numeric description of their face, stored encrypted in this portal, used only to
+              match them for attendance at this company. They know it can be switched off or deleted
+              from the Faces page at any time, that deleting it destroys the template with no undo,
+              and that their attendance history is kept either way.
+            </span>
+          </label>
+
+          <p className="text-xs leading-relaxed text-ink-soft">
+            {samples.length} sample{samples.length === 1 ? "" : "s"}, each{" "}
+            {samples[0]?.embedding.length ?? 0} values, from{" "}
+            {engine?.kind === "ready" ? engine.engine.identity.modelId : "no engine"}. Saving
+            replaces any template already on file for this employee.
+          </p>
+
+          {saving && !saving.ok ? (
+            <p className="flex items-start gap-2 rounded-[8px] border border-negative/25 bg-negative-tint px-3.5 py-2.5 text-sm text-navy">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-negative" aria-hidden />
+              {saving.message}
+            </p>
+          ) : null}
+
+          <Button disabled={!consent || pending || !engineReady} onClick={save}>
+            {pending ? (
+              <><LoaderCircle className="size-4 animate-spin" aria-hidden />Saving…</>
+            ) : (
+              <><CircleCheck className="size-4" aria-hidden />Register {employee.fullName}</>
+            )}
+          </Button>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-4">
+        <Button
+          disabled={step === 1}
+          onClick={() => setStep((value) => Math.max(1, value - 1))}
+          size="sm"
+          variant="ghost"
+        >
+          <ArrowLeft className="size-4" aria-hidden />
+          Back
+        </Button>
+        <div className="flex items-center gap-2">
+          {engineReady ? null : step >= 2 ? (
+            <span className="text-xs text-ink-faint">
+              Capture needs the recognition engine — see the notice above.
+            </span>
+          ) : null}
+          <Button
+            disabled={!canAdvance || step === 5}
+            onClick={() => setStep((value) => Math.min(5, value + 1))}
+            size="sm"
+          >
+            {step === 4 ? "To consent" : "Continue"}
+            <ArrowRight className="size-4" aria-hidden />
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EmployeeStep({
+  employee,
+  onPick,
+}: {
+  employee: Hit | null;
+  onPick: (employee: Hit) => void;
+}) {
+  const [term, setTerm] = useState("");
+  const [hits, setHits] = useState<Hit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const timer = useRef<number | null>(null);
+  const sequence = useRef(0);
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const ask = (value: string) => {
+    setTerm(value);
+    if (timer.current !== null) window.clearTimeout(timer.current);
+
+    const query = value.trim();
+    if (query.length < 2) {
+      setHits([]);
+      setSearching(false);
+      return;
+    }
+
+    setSearching(true);
+    const mine = ++sequence.current;
+    timer.current = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/employees/search?q=${encodeURIComponent(query)}`);
+        const body = (await response.json()) as { results?: Hit[] };
+        if (mine === sequence.current) setHits(body.results ?? []);
+      } catch {
+        if (mine === sequence.current) setHits([]);
+      } finally {
+        if (mine === sequence.current) setSearching(false);
+      }
+    }, 250);
+  };
+
+  return (
+    <div className="flex flex-col gap-3 rounded-[12px] border border-line bg-surface p-4 shadow-card">
+      <div className="flex items-center gap-2">
+        <Search className="size-4 shrink-0 text-ink-soft" aria-hidden />
+        <h2 className="text-[15px] font-semibold text-navy">Choose the employee</h2>
+      </div>
+      <p className="text-xs leading-relaxed text-ink-soft">
+        Only active employees can be registered: an inactive record keeps its template but is not
+        matched by the scanner, and cannot be enrolled again.
+      </p>
+
+      <label className="sr-only" htmlFor="face-enroll-search">
+        Search the roster by name or code
+      </label>
+      <Input
+        autoComplete="off"
+        defaultValue={employee ? employee.fullName : ""}
+        id="face-enroll-search"
+        onChange={(event) => ask(event.currentTarget.value)}
+        placeholder="Name or employee code"
+        spellCheck={false}
+        type="search"
+      />
+
+      {searching ? <LoadingState label="Searching the roster…" /> : null}
+
+      {!searching && term.trim().length >= 2 && hits.length === 0 ? (
+        <p className="flex items-start gap-2 text-xs text-ink-soft">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-caution" aria-hidden />
+          No employee matches “{term.trim()}”.
+        </p>
+      ) : null}
+
+      {employee ? <SelectedEmployee employee={employee} /> : null}
+
+      <ul className="flex flex-col divide-y divide-line-soft">
+        {hits
+          .filter((hit) => hit.id !== employee?.id)
+          .map((hit) => (
+            <li key={hit.id} className="flex flex-wrap items-center gap-3 py-2.5">
+              <Avatar name={hit.fullName} photoUrl={hit.photoUrl} size="sm" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-navy">{hit.fullName}</p>
+                <p className="numeric truncate text-xs text-ink-soft">
+                  {hit.employeeCode}
+                  {hit.departmentName ? ` · ${hit.departmentName}` : ""}
+                </p>
+              </div>
+              {hit.status === "inactive" ? (
+                <Badge tone="neutral">Inactive</Badge>
+              ) : null}
+              <Button
+                disabled={hit.status === "inactive"}
+                onClick={() => onPick(hit)}
+                size="sm"
+                variant="secondary"
+              >
+                <UserRound className="size-4" aria-hidden />
+                Choose
+              </Button>
+            </li>
+          ))}
+      </ul>
+    </div>
+  );
+}
+
+function SelectedEmployee({ employee }: { employee: Hit }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-[12px] border border-line bg-canvas px-3.5 py-3">
+      <Avatar name={employee.fullName} photoUrl={employee.photoUrl} size="md" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold text-navy">{employee.fullName}</p>
+        <p className="numeric truncate text-xs text-ink-soft">
+          {employee.employeeCode}
+          {employee.designation ? ` · ${employee.designation}` : ""}
+          {employee.departmentName ? ` · ${employee.departmentName}` : ""}
+        </p>
+      </div>
+      <Badge tone={employee.status === "active" ? "cyan" : "neutral"}>
+        {employee.status === "active" ? "Active" : "Inactive"}
+      </Badge>
+    </div>
+  );
+}
+
+function SampleStrip({ samples }: { samples: Sample[] }) {
+  if (samples.length === 0) {
+    return (
+      <p className="rounded-[12px] border border-dashed border-line bg-canvas/60 px-4 py-6 text-center text-sm text-ink-soft">
+        No usable frame yet.
+      </p>
+    );
+  }
+
+  return (
+    <ul className="flex flex-wrap gap-2.5">
+      {samples.map((sample, index) => (
+        <li key={index} className="flex flex-col gap-1">
+          <FrameThumb frame={sample.frame} index={index} />
+          <span className="numeric text-center text-[10px] text-ink-faint">
+            {sample.quality.luminance}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Painted into a canvas rather than an `<img>`: there is no URL for these pixels and there should
+ * never be one. Encoding a JPEG to show it back would create a copy of a face photograph with no
+ * purpose, so the frame is drawn once, at the size it was read at, and left in memory.
+ */
+function FrameThumb({ frame, index }: { frame: ImageData; index: number }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+    canvas.getContext("2d")?.putImageData(frame, 0, 0);
+  }, [frame]);
+
+  return (
+    <canvas
+      aria-label={`Captured frame ${index + 1}`}
+      className="size-20 rounded-[8px] border border-line bg-navy object-cover -scale-x-100"
+      ref={ref}
+      role="img"
+    />
+  );
+}

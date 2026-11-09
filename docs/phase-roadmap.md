@@ -168,7 +168,8 @@ the record of what happened, not a description of what runs.
   questions in SQL against the live branch, and `scripts/_qa_regression.mts` ran the fourteen
   non-browser suites then in order — 305 assertions, 0 failures on that pass. Both counts are lower
   now: thirteen suites and 17 questions, because `scripts/_qa_phase5_audit.mts` and the two audit
-  aggregates went with the feature. `scripts/_measure_cold.mts` took the cold/warm numbers in
+  aggregates went with the feature. The face module has since added `scripts/_test_face_flow.mts`, so
+  the runner is back to fourteen. `scripts/_measure_cold.mts` took the cold/warm numbers in
   `docs/deployment.md` §7 from a production build, where the same probe suite re-ran at 159 passes and
   1 skip.
 - **What that testing changed in the design**: white text on the brand cyan measures 3.39:1 and the
@@ -239,7 +240,8 @@ What went, and what is left:
   [`database-schema.md`](database-schema.md).
 - **Out of QA** — `scripts/_qa_phase5_audit.mts` and `scripts/_peek_audit.mts` deleted, and two audit
   aggregates dropped from `scripts/_qa_db_integrity.mts`: seventeen questions, not nineteen.
-  `scripts/_qa_regression.mts` therefore runs thirteen non-browser suites, not fourteen.
+  `scripts/_qa_regression.mts` therefore runs thirteen non-browser suites, not fourteen — a count the
+  face module restored when it added `scripts/_test_face_flow.mts`.
 - **What is left is `src/server/log.ts` alone.** The security-shaped events that used to be rows are
   log lines now — `auth.login_failed`, `auth.login_blocked`, `qr.scan_rejected`, `share.unlock_failed`,
   `share.unlock_blocked`, `admin.confirm_failed` at warn; `qr.credential_issued`,

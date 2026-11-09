@@ -1,4 +1,5 @@
 import { Clock, Globe2, ShieldCheck } from "lucide-react";
+import { FaceSettingsForm } from "@/components/face/face-settings-form";
 import { SettingsForm } from "@/components/settings-form";
 import { SettingsReset } from "@/components/settings-reset";
 import { ButtonLink } from "@/components/ui/button";
@@ -50,6 +51,8 @@ export default async function SettingsPage(props: { searchParams: Promise<RawPar
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
         <div className="flex min-w-0 flex-col gap-5">
           <SettingsForm settings={settings} timezoneChoices={[...TIMEZONE_CHOICES]} />
+
+          <FaceSettingsForm settings={settings} />
 
           {tally ? <SettingsReset tally={tally} /> : null}
         </div>

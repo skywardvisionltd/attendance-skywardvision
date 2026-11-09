@@ -14,10 +14,14 @@
 │   ├── create-admin.ts       interactive-ish admin bootstrap; scrypt hash, no seeding
 │   ├── ensure-qr-key.ts      writes QR_CREDENTIAL_KEY into .env.local if it is missing
 │   ├── ensure-share-key.ts   same for SHARE_TOKEN_KEY
+│   ├── ensure-face-key.ts    same for FACE_TEMPLATE_KEY, the biometric sealing key
 │   ├── _test_*.mts           Phase 1–3 suites run against Neon (qr, attendance, exports, daily,
 │   │                         reports, employee history, account, departments/settings)
 │   ├── _test_deletions.mts   the destructive paths on probe rows only: employee hard delete,
 │   │                         department delete, reports-window delete, transaction rollback
+│   ├── _test_face_flow.mts   72 checks on the face module with arithmetic fixtures and a self-
+│   │                         removing employee: sealing, shape rules, thresholds, tickets,
+│   │                         enrollment states, face-sourced attendance, registration deletion
 │   ├── _qa_public_pages.mts  Phase 4 HTTP suite: the three share surfaces
 │   ├── _qa_admin_screens.mts Phase 4 HTTP suite: the admin share screens
 │   ├── _qa_phase4_docs.mts   Phase 4: unpacks the four PDFs and reads their text
@@ -28,7 +32,7 @@
 │   ├── _qa_click_through.mts Phase 4: the same flows driven through the real DOM over CDP
 │   ├── _qa_owner_pass.mts    destructive controls driven in the browser and cancelled: every
 │   │                         delete dialog, the reset card, the charts, the gate and the 404
-│   ├── _qa_regression.mts    Phase 4: the thirteen non-browser suites in order, one child process each
+│   ├── _qa_regression.mts    Phase 4: the fourteen non-browser suites in order, one child process each
 │   ├── _measure_cold.mts     Phase 4: one cold and one warm request per surface, for deployment §7
 │   ├── _qa_state.ts          shared capture / restore of the live public state for the browser suites
 │   ├── _backup_db.mts        `npm run db:backup`: row counts of every table into .qa/backups/
@@ -64,11 +68,15 @@
     │       ├── attendance/   range + filters, stat cards, session table / mobile cards,
     │       │                 employees/[employeeId] + export
     │       ├── scanner/      camera QR check-in / check-out, manual search fallback
+    │       ├── face-scanner/ camera face check-in / check-out with the approval step, and
+    │       │                 faces/ (registrations table, filters, row actions) +
+    │       │                 faces/new (the five-step capture flow)
     │       ├── reports/      aggregates: daily, department, per-employee + export
     │       ├── departments/  create, search, edit, activate/deactivate, counts
     │       ├── public-profiles/ roster-wide publish / revoke / directory-listing controls
     │       ├── directory/    the public switch, its link and password, live preview
-    │       └── settings/     company info + attendance preferences · account (credentials) ·
+    │       └── settings/     company info + attendance preferences · Face recognition (its own form
+    │                         and action) · account (credentials) ·
     │                         the password-gated "reset the site" card
     ├── components/
     │   ├── ui/               primitives, no queries and no feature knowledge
@@ -85,6 +93,13 @@
     │   │                     employee-attendance · employee-history · daily-table · day-status ·
     │   │                     date-navigation · attendance-range-bar · correct-session-form
     │   ├── scanner/          qr-scanner (jsqr + camera) · manual-search · scan-confirmation
+    │   ├── face/             face-scanner (the recognition loop + approval) · face-confirmation ·
+    │   │                     use-face-camera (getUserMedia, mirror, downscale) ·
+    │   │                     face-engine (the seam that reports which model files are absent; it
+    │   │                     downloads nothing) · engine-notice · face-enrollment (five steps) ·
+    │   │                     face-settings-form · face-filters · face-registration-actions (row menu
+    │   │                     + the password-confirmed delete) · face-registration-card ·
+    │   │                     face-status
     │   ├── reports/          activity-bars · breakdown-bars · chart-tooltip (the shared hover/focus
     │   │                     card both charts open) · delete-range-control (password-confirmed) ·
     │   │                     exception-table · export-links · view-tabs
@@ -108,6 +123,11 @@
     │   ├── login-throttle.ts in-memory limiter behind both sign-in and share-gate attempts
     │   ├── qr-secret.ts      credential token: generate / hash / AES-256-GCM seal / payload wrap
     │   ├── share-secret.ts   the same shape for share links, under its own key
+    │   ├── face-secret.ts    AES-256-GCM seal / open for face templates, under FACE_TEMPLATE_KEY
+    │   ├── face-ticket.ts    the HKDF-derived sibling key that signs a 90-second match ticket
+    │   ├── face-models.ts    the two authorised model paths the browser probes for — names only,
+    │   │                     no URLs and no download step
+    │   ├── attendance-source.ts  qr / manual / face, and the label each one reads on screen
     │   ├── share-access.ts   the `sv_share` grant cookie a passed password sets
     │   ├── public-url.ts     APP_URL plus the /p, /directory and /employee/<slug> path builders
     │   ├── department-label.ts UNTITLED_DEPARTMENT, what `department_id IS NULL` is called on screen
@@ -120,9 +140,11 @@
     │   └── plural.ts         "1 employee" / "3 employees"
     └── server/
         ├── validation.ts     Zod schemas + `fieldErrors()`
-        ├── queries/          settings · employees · departments · attendance · dashboard (barrel: index.ts)
+        ├── queries/          settings · employees · departments · attendance · dashboard · faces
+        │                     (barrel: index.ts)
         ├── actions/          auth · employees · departments · settings · account · qr · attendance ·
-        │                     reports (the range delete) · profiles · directory · share
+        │                     reports (the range delete) · profiles · directory · share ·
+        │                     faces (recognize / approve / enroll / disable / delete / settings)
         ├── exports/          card · profile-document · document (pdfkit) · report-tables · workbook ·
         │                     csv · photo (SSRF-guarded fetch of an admin-typed image URL) · builders ·
         │                     brand · download
@@ -131,8 +153,16 @@
         │                     address rename — nothing it does is recorded anywhere afterwards
         ├── slugs.ts          the /employee/<slug> namespace: slugify, resolve (active or retired),
         │                     assign on creation, rename that never reissues a used slug
+        ├── faces.ts          the biometric write path: open a registration slot with the consent
+        │                     stamp, seal and store the samples, mark an attempt failed, disable
+        │                     without destroying — one statement each; deleting is deletion.ts's job
+        ├── face-templates.ts encode → seal → open → decode, and the live gallery a match reads
+        ├── face-match.ts     cosine similarity, the threshold and the ambiguity margin, with no DB
+        │                     or crypto in sight so the rules can be argued with on their own
         ├── deletion.ts       the only code in the app that destroys rows: employee, department,
-        │                     reports window, whole-site reset
+        │                     one face registration, reports window, whole-site reset. The
+        │                     multi-table ones need runInTransaction(); the registration delete is
+        │                     one statement, so the driver's implicit transaction already covers it
         ├── confirm-password.ts the shared re-check in front of every destructive action, throttled
         ├── directory.ts      the directory singleton: switch, link, password, listing query
         ├── public-profile.ts the DTO a public page is allowed to see, nothing else
@@ -161,7 +191,8 @@
 - **A new public-facing field** → add it to `employee_public_profiles` (or the visibility map), then
   to the DTO in `server/public-profile.ts`. Never read `employees` directly in a public page: the
   DTO is the only reason a private column cannot leak onto a share link by accident.
-- **A new destructive write** → the SQL goes in `server/deletion.ts` behind `runInTransaction()`, and
+- **A new destructive write** → the SQL goes in `server/deletion.ts`, behind `runInTransaction()` as
+  soon as it spans more than one statement, and
   the action calls `confirmAdminPassword()` before a row is touched. Neither belongs anywhere else:
   one file is what makes the deletion order reviewable, and the password check is what makes an
   irreversible mistake need an intentional click.

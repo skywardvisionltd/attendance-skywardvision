@@ -172,8 +172,9 @@ function DeleteEmployeeDialog({
         <>
           Deleting <span className="font-semibold text-navy">{employee.fullName}</span> (
           <span className="numeric">{employee.employeeCode}</span>) removes the employee record and
-          everything attached to it: attendance history, the QR credential, the public profile, the
-          profile card and every public address. There is no undo, and no archive to restore from.
+          everything attached to it: attendance history, the QR credential, the face registration
+          and its template, the public profile, the profile card and every public address. There is
+          no undo, and no archive to restore from.
         </>
       }
       footer={null}
