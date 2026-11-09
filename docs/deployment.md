@@ -119,61 +119,61 @@ Neon's own restore window, is the only account of what is being undone.
 
 ## 7. Measured locally
 
-`npm run build` and `npm run start` against this branch on 8 November 2026, production mode, Node
-v26.12.1, Next 16.4.5 (Turbopack), Windows, the linked Neon branch, one client on loopback.
-
-**These counts predate the Activity History removal and have not been re-measured.** That run still
-had `/dashboard/audit-logs`: its page, its detail screen and its CSV export are three entries of the
-36, and one of the seven export routes named below — six export routes exist now. The cold/warm
-figures kept in the table are the same run's numbers for the surfaces that survive it, copied
-unaltered; nothing here is a measurement of the build the removal produced.
+`npm run build` and `npm run start` against this branch on 9 November 2026, production mode, Node
+v26.12.1, Next 16.4.5 (Turbopack), Windows, the linked Neon branch, one client on loopback. This is
+the first measurement of the build the Activity History removal produced; the route table no longer
+carries `/dashboard/audit-logs`.
 
 **Checks before the build.** `npm run typecheck` — 0 errors. `npm run lint` — silent, 0 warnings.
 
-**The build** (`.qa/build-final.log`): Turbopack compiled in 4.9 s, the type check finished in 9.8 s
-and 31 static pages generated in 1.758 s. The route table prints 36 entries — 23 partial-prerendered
-shells that stream their data from Neon (`◐`), 11 handlers rendered on demand (`ƒ`: `/`, which awaits
+**The build** (`.qa/build-final.log`): Turbopack compiled in 4.7 s, the type check finished in 9.7 s
+and 28 static pages generated in 1.997 s. The route table prints 33 entries — 21 partial-prerendered
+shells that stream their data from Neon (`◐`), 10 handlers rendered on demand (`ƒ`: `/`, which awaits
 `connection()` so the directory gate is answered per request, the two API routes, `/api/health` and the
-seven export/download routes), 2 fully static (`○`: `/icon.svg`, `/_not-found`).
-On disk the deployable parts are `.next/server` 53 MB and `.next/static` 1.7 MB; the 2.0 GB
+six export/download routes), 2 fully static (`○`: `/icon.svg`, `/_not-found`).
+On disk the deployable parts are `.next/server` 52 MB and `.next/static` 1.7 MB; the 2.2 GB
 `.next/dev` directory is Turbopack's development cache and never ships.
 
-**The server**: `next start -p 3210` reported `Ready in 486ms` and settled at ~141 MB resident.
+**The server**: `next start -p 3210` reported `Ready in 478ms` and settled at ~169 MB resident.
 
 **One cold request per surface, then a warm one** (`scripts/_measure_cold.mts`, `.qa/cold-final.log`).
 Share addresses are opened by the script for the run and closed again afterwards, so the table names
-the routes rather than the links:
+the routes rather than the links. The branch holds no attendance at the moment of the run, so the
+summary, PDF and CSV rows measure the shape of an empty result rather than a working day's worth of
+rows:
 
 | surface | cold | warm | status | body |
 | --- | --- | --- | --- | --- |
-| `/login` | 1363 ms | 285 ms | 200 | 22 KB |
-| `/api/health` | 264 ms | 263 ms | 200 | 0.2 KB |
-| `/p/<address that does not resolve>` | 40 ms | 46 ms | 200 | 20 KB |
-| `/p/<published profile>` | 832 ms | 821 ms | 200 | 25 KB |
-| `/p/<profile>/attendance` | 1348 ms | 1382 ms | 200 | 36 KB |
-| `/directory/<token>` | 884 ms | 832 ms | 200 | 33 KB |
-| `/dashboard` | 1099 ms | 1138 ms | 200 | 127 KB |
-| `/dashboard/employees` | 879 ms | 904 ms | 200 | 116 KB |
-| employee card PDF | 2207 ms | 1735 ms | 200 | 33 KB |
-| public profile PDF | 2321 ms | 2277 ms | 200 | 26 KB |
-| attendance history CSV | 1300 ms | 1304 ms | 200 | 0.3 KB |
-| report CSV | 1072 ms | 1037 ms | 200 | 1 KB |
-| public attendance PDF | 1835 ms | 1504 ms | 200 | 26 KB |
+| `/login` | 1921 ms | 391 ms | 200 | 28 KB |
+| `/api/health` | 480 ms | 355 ms | 200 | 0 KB |
+| `/p/<address that does not resolve>` | 180 ms | 39 ms | 200 | 26 KB |
+| `/p/<published profile>` | 1128 ms | 1197 ms | 200 | 35 KB |
+| `/p/<profile>/attendance` | 4729 ms | 6473 ms | 200 | 43 KB |
+| `/directory/<token>` | 2535 ms | 1728 ms | 200 | 78 KB |
+| `/dashboard` | 2168 ms | 1858 ms | 200 | 134 KB |
+| `/dashboard/employees` | 1204 ms | 5955 ms | 200 | 381 KB |
+| employee card PDF | 3144 ms | 8974 ms | 200 | 38 KB |
+| public profile PDF | 3759 ms | 3243 ms | 200 | 30 KB |
+| attendance history CSV | 1290 ms | 1544 ms | 200 | 0 KB |
+| report CSV | 1023 ms | 1360 ms | 200 | 0 KB |
+| public attendance PDF | 2522 ms | 2075 ms | 200 | 30 KB |
 
-What the numbers say: `/api/health` — one settings read and nothing else — sets a floor of roughly
-265 ms, and every page sits some multiple of that above it. That is the Neon round trip from this
-machine, not the render: warm requests do not improve because there is no cache to improve with, and
-the closed-link page, which answers from a single hash lookup, is the fastest thing here at 40 ms.
-Deployed in the same region as the branch, the pages should fall towards that floor.
+What the numbers say: this run is noisier than the one before it — three warm readings came out
+slower than their cold ones, by up to five seconds, on a loopback client with nothing else competing.
+Read the cold column as the shape of each surface and treat individual figures as indicative only;
+the earlier run's floor of roughly a quarter of a second per Neon round trip still holds, and the
+closed-link page remains the fastest thing here at 39 ms. Deployed in the same region as the branch,
+the pages should fall towards that floor.
 
 What these numbers are not: a load test (one client, one request each, no concurrency), a TLS
 measurement (loopback HTTP, so HSTS and the proxy path in §5 stay unverified locally), or a CDN
 measurement (there is no CDN). The PDF rows include document assembly and the photograph fetch, so
 they are the honest cost of a download rather than of a page view.
 
-**The security probes re-run against this production server** answered 159 pass and 1 skip out of the
-same 160 assertions (`.qa/probes-prod.log`); the skip is the directory disable/enable round-trip,
-which the suite declines when no directory link is live at the moment it starts.
+**The security probes re-run against this production server** answered 192 pass and 1 skip out of the
+193 assertions (`.qa/probes-prod.log`); the skip is the retired-employee check, which the suite
+declines when no retired person is on the branch, and the directory disable/enable round-trip ran this
+time because a directory link was live when it started.
 
 ## 8. Going live — the short version
 

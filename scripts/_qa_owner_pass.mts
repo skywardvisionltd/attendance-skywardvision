@@ -19,8 +19,8 @@ const BASE = process.env.APP_URL;
 const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const DEBUG_PORT = 9355;
 
-const { asc, eq } = await import("drizzle-orm");
-const { getDb } = await import("@/db/client");
+const { asc, eq, sql } = await import("drizzle-orm");
+const { executeRows, getDb } = await import("@/db/client");
 const { admins, attendanceSessions, departments, employees } = await import("@/db/schema");
 const { countAttendanceBetween } = await import("@/server/deletion");
 const profiles = await import("@/server/profiles");
@@ -47,13 +47,28 @@ const [admin] = await getDb()
   .limit(1);
 if (!admin) throw new Error("No administrator in the database.");
 
-const [subject] = await getDb()
+const [attended] = await getDb()
   .select({ id: employees.id, name: employees.fullName })
   .from(employees)
   .innerJoin(attendanceSessions, eq(attendanceSessions.employeeId, employees.id))
   .where(eq(employees.status, "active"))
   .limit(1);
-if (!subject) throw new Error("No active employee with attendance to click through.");
+
+/**
+ * The delete dialogs report how many recorded days they would clear, so on a branch where nothing has
+ * been scanned the pass would be clicking through empty numbers. One complete session on today's
+ * company date is written here and deleted at teardown; the run only ever cancels its deletes, so the
+ * row is still there at the end to be counted and then removed.
+ */
+const [active] = attended
+  ? []
+  : await getDb()
+      .select({ id: employees.id, name: employees.fullName })
+      .from(employees)
+      .where(eq(employees.status, "active"))
+      .limit(1);
+const subject = attended ?? active;
+if (!subject) throw new Error("No active employee to walk the destructive dialogs with.");
 
 const [department] = await getDb()
   .select({ id: departments.id, name: departments.name })
@@ -77,6 +92,24 @@ const initialState = await capturePublicState(subject.id);
 const companyZone = (await getSettings()).timezone;
 const today = companyDayOf(companyZone, new Date());
 const rangeFrom = firstOfMonth(today);
+
+let probeSession: { id: string } | null = null;
+if (!attended) {
+  const [row] = await executeRows<{ id: string }>(sql`
+    INSERT INTO "attendance_sessions" (
+      "employee_id", "work_date", "check_in_at", "check_out_at", "duration_seconds", "status", "source"
+    )
+    VALUES (
+      ${subject.id}::uuid, ${today}::date,
+      ${today}::timestamptz + interval '9 hours',
+      ${today}::timestamptz + interval '17 hours',
+      28800, 'complete', 'manual'
+    )
+    RETURNING "id"
+  `);
+  probeSession = row ?? null;
+  if (!probeSession) throw new Error("The probe attendance row could not be written.");
+}
 
 async function countInRange() {
   return countAttendanceBetween(rangeFrom, today);
@@ -263,7 +296,7 @@ async function readChart(index: number, mode: "hover" | "focus"): Promise<{
         surface.dispatchEvent(new MouseEvent(type, { bubbles: true }));
       }
     }
-    const card = bar.querySelector("dl");
+    const card = bar.querySelector("dl") ?? bar.parentElement?.querySelector("dl");
     return {
       bars: bars.length,
       label: bar.getAttribute("aria-label") || "",
@@ -448,6 +481,10 @@ expect("the reports window is exactly as it was", (await countInRange()) === bef
 
 const notes = await restorePublicState(initialState, admin.id);
 for (const note of notes) console.log(`  note: ${note}`);
+if (probeSession) {
+  await getDb().delete(attendanceSessions).where(eq(attendanceSessions.id, probeSession.id));
+  console.log("  note: the probe attendance row was removed again");
+}
 
 chrome.kill();
 socket.close();

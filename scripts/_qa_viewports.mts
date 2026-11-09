@@ -19,11 +19,13 @@ const DEBUG_PORT = 9333;
 const OUT_DIR = ".qa/render";
 
 const { createHmac } = await import("node:crypto");
-const { asc, eq } = await import("drizzle-orm");
-const { getDb } = await import("@/db/client");
+const { asc, eq, sql } = await import("drizzle-orm");
+const { executeRows, getDb } = await import("@/db/client");
 const { admins, attendanceSessions, employees } = await import("@/db/schema");
+const { companyDayOf } = await import("@/lib/time");
 const profiles = await import("@/server/profiles");
 const directory = await import("@/server/directory");
+const { getSettings } = await import("@/server/queries/settings");
 const { capturePublicState, restorePublicState } = await import("./_qa_state");
 
 const pathOf = (url: string) => new URL(url).pathname;
@@ -70,6 +72,27 @@ await profiles.setDirectoryListing(subjectRow.id, admin.id, true);
 
 const profilePath = pathOf((await profiles.publishProfile(subjectRow.id)).url);
 const directoryPath = pathOf((await directory.enableDirectory()).url);
+
+/**
+ * The reports screen builds its summary cards and charts only from recorded days, so on a branch where
+ * nothing has been scanned yet it renders the empty state and the sweep measures a page that is mostly
+ * absent. One complete session for the subject on today's company date is written here and deleted at
+ * teardown; it is the only attendance row this run creates.
+ */
+const companySettings = await getSettings();
+const probeDay = companyDayOf(companySettings.timezone, new Date());
+const [probeSession] = await executeRows<{ id: string }>(sql`
+  INSERT INTO "attendance_sessions" (
+    "employee_id", "work_date", "check_in_at", "check_out_at", "duration_seconds", "status", "source"
+  )
+  VALUES (
+    ${subjectRow.id}::uuid, ${probeDay}::date,
+    ${probeDay}::timestamptz + interval '9 hours',
+    ${probeDay}::timestamptz + interval '17 hours',
+    28800, 'complete', 'manual'
+  )
+  RETURNING "id"
+`);
 
 /**
  * The admin side has to hold up on a phone too — the daily sheet is read on the move.
@@ -211,6 +234,12 @@ socket.onmessage = (event) => {
   // messages are collected here and reported once at the end.
   if (message.method === "Log.entryAdded" && message.params.entry.level === "error") {
     notice(`log: ${String(message.params.entry.text)}`);
+  }
+  // A refused sub-resource is why a screen can arrive half-built, so the address is recorded with the
+  // status; the browser's own "400 (Bad Request)" line names neither.
+  if (message.method === "Network.responseReceived") {
+    const res = message.params.response;
+    if (res.status >= 400) notice(`http ${res.status}: ${String(res.url).slice(0, 240)}`);
   }
   if (message.method === "Runtime.exceptionThrown") {
     const details = message.params.exceptionDetails;
@@ -468,7 +497,11 @@ await profiles.setProfilePassword(subjectRow.id, admin.id, null);
 // field approvals, the listing flag, the profile's own status and link, the directory switch — goes
 // back exactly as `capturePublicState` found it at the top.
 const restored = await restorePublicState(initialState, admin.id);
+if (probeSession) {
+  await getDb().delete(attendanceSessions).where(eq(attendanceSessions.id, probeSession.id));
+}
 console.log(restored.length === 0 ? "public state handed back unchanged" : `public state restored:\n  · ${restored.join("\n  · ")}`);
+console.log(probeSession ? `probe session ${probeDay} removed again` : "no probe session to remove");
 
 if (problems.length > 0) {
   console.error("VIEWPORT CHECKS FAILED:\n" + problems.join("\n"));

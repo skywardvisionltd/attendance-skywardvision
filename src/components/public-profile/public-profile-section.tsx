@@ -188,8 +188,12 @@ export function PublicProfileSection({
         />
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
+            {/* These three addresses are route handlers that build a PDF on demand. Prefetching them
+                would render every document on page load and the router's segment request is refused
+                with a 400 that lands in the console. */}
             <ButtonLink
               href={`/dashboard/employees/${employee.id}/profile-export?scope=internal`}
+              prefetch={false}
               size="sm"
               variant="secondary"
             >
@@ -200,6 +204,7 @@ export function PublicProfileSection({
             {profile?.status === "published" ? (
               <ButtonLink
                 href={`/dashboard/employees/${employee.id}/profile-export?scope=public`}
+                prefetch={false}
                 size="sm"
                 variant="secondary"
               >
@@ -210,6 +215,7 @@ export function PublicProfileSection({
 
             <ButtonLink
               href={`/dashboard/employees/${employee.id}/card-export`}
+              prefetch={false}
               size="sm"
               variant="secondary"
             >

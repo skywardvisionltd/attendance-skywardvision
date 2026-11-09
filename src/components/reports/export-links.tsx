@@ -27,8 +27,11 @@ export function ExportLinks({
     <>
       {FORMATS.map(({ value, label, icon: Icon }) => (
         <ButtonLink
+          // Prefetching would ask the route handler for a whole workbook nobody clicked, and the
+          // router's segment request is refused with a 400 that lands in the console.
           href={hrefWith(basePath, params, { ...overrides, format: value })}
           key={value}
+          prefetch={false}
           size={size}
           variant="secondary"
         >

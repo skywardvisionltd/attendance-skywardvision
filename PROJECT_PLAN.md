@@ -210,6 +210,19 @@ Four more asks on the same work, all small.
   `audit_event_category` / `audit_event_outcome` enums. Applied to the live branch after
   `npm run db:backup` snapshotted its 2 399 rows to `.qa/backups/`. Nothing else was touched.
 
+- **Two console errors cleared.** The download links on the reports screen, the employee record and
+  the public attendance summary point at route handlers, and the router prefetched them as segments:
+  every one of those requests was refused with a `400 (Bad Request)` before anyone clicked, and a
+  workbook would have been built for a link nobody wanted. They carry `prefetch={false}` now. The
+  second finding was the employee page's two share-link panels both using one input id, which left
+  the second field without an accessible name; the id is a prop now.
+- Verification after the removal, on 9 November: typecheck and lint clean, the production build prints
+  33 route entries, the thirteen non-browser suites pass in one run and the four browser suites pass
+  one at a time. Three of them had been assuming the branch holds attendance — with none recorded
+  they either aborted or measured an empty page — so `_qa_viewports`, `_qa_click_through` and
+  `_qa_owner_pass` now write one probe session for their own run and delete it again, and
+  `docs/deployment.md` §7 carries fresh cold/warm numbers.
+
 ### Phase 5 — not planned
 
 Object storage for photographs, deployment performed rather than prepared, log retention. Nothing

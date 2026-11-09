@@ -61,6 +61,7 @@ export default async function EmployeeQrCardPage(props: {
             <PrintButton label="Print card" />
             <ButtonLink
               href={`/dashboard/employees/${employee.id}/card-export`}
+              prefetch={false}
               size="sm"
               variant="secondary"
             >

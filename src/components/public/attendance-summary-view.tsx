@@ -73,10 +73,13 @@ export function AttendanceSummaryView({
         </div>
 
         <ButtonLink
+          className="shrink-0"
           href={`${baseHref}/attendance/export?period=${period}`}
+          // A visitor who never taps it should not make the server render a PDF, and the router's
+          // segment request to a route handler is refused with a 400 that lands in the console.
+          prefetch={false}
           size="sm"
           variant="secondary"
-          className="shrink-0"
         >
           <Download className="size-4" aria-hidden />
           Download PDF

@@ -144,6 +144,7 @@ export function QrPanel({
               <ButtonLink
                 className="min-h-9"
                 href={`/dashboard/employees/${employee.id}/card-export`}
+                prefetch={false}
                 size="sm"
                 variant="secondary"
               >

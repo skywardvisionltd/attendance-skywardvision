@@ -16,10 +16,12 @@ const BASE = process.env.APP_URL;
 const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const DEBUG_PORT = 9344;
 
-const { asc, eq } = await import("drizzle-orm");
-const { getDb } = await import("@/db/client");
+const { asc, eq, sql } = await import("drizzle-orm");
+const { executeRows, getDb } = await import("@/db/client");
 const { admins, attendanceSessions, employees } = await import("@/db/schema");
+const { companyDayOf } = await import("@/lib/time");
 const profiles = await import("@/server/profiles");
+const { getSettings } = await import("@/server/queries/settings");
 const { capturePublicState, restorePublicState } = await import("./_qa_state");
 const { DEFAULT_PROFILE_VISIBILITY } = await import("@/server/validation");
 
@@ -40,14 +42,48 @@ const [admin] = await getDb()
   .limit(1);
 if (!admin) throw new Error("No administrator in the database.");
 
-const [subject] = await getDb()
+const [attended] = await getDb()
   .select({ id: employees.id, name: employees.fullName, code: employees.employeeCode })
   .from(employees)
   .innerJoin(attendanceSessions, eq(attendanceSessions.employeeId, employees.id))
   .where(eq(employees.status, "active"))
   .limit(1);
-if (!subject) throw new Error("No active employee with attendance to click through.");
-console.log(`subject: ${subject.name}`);
+
+/**
+ * The screen under test reports a person's recorded days, so on a branch where nothing has been
+ * scanned yet there is no data to click through. One complete session on today's company date is
+ * written here and deleted at teardown; it is the only attendance row this run creates.
+ */
+const [active] = attended
+  ? []
+  : await getDb()
+      .select({ id: employees.id, name: employees.fullName, code: employees.employeeCode })
+      .from(employees)
+      .where(eq(employees.status, "active"))
+      .limit(1);
+const subject = attended ?? active;
+if (!subject) throw new Error("No active employee to click through.");
+
+let probeSession: { id: string } | null = null;
+if (!attended) {
+  const settings = await getSettings();
+  const day = companyDayOf(settings.timezone, new Date());
+  const [row] = await executeRows<{ id: string }>(sql`
+    INSERT INTO "attendance_sessions" (
+      "employee_id", "work_date", "check_in_at", "check_out_at", "duration_seconds", "status", "source"
+    )
+    VALUES (
+      ${subject.id}::uuid, ${day}::date,
+      ${day}::timestamptz + interval '9 hours',
+      ${day}::timestamptz + interval '17 hours',
+      28800, 'complete', 'manual'
+    )
+    RETURNING "id"
+  `);
+  probeSession = row ?? null;
+  if (!probeSession) throw new Error("The probe attendance row could not be written.");
+}
+console.log(`subject: ${subject.name}${probeSession ? " (with one probe attendance row)" : ""}`);
 
 const secret = process.env.AUTH_SECRET;
 if (!secret) throw new Error("AUTH_SECRET is missing from .env.local");
@@ -292,6 +328,10 @@ expect("the old address no longer opens", (await afterRevoke.text()).includes("n
 // reports the new address rather than leaving the person's public page closed.
 const notes = await restorePublicState(initialState, admin.id);
 for (const note of notes) console.log(`  note: ${note}`);
+if (probeSession) {
+  await getDb().delete(attendanceSessions).where(eq(attendanceSessions.id, probeSession.id));
+  console.log("  note: the probe attendance row was removed again");
+}
 
 chrome.kill();
 socket.close();
