@@ -76,8 +76,10 @@ That choice trades one set of problems for another, and both sets are worth stat
 | ONNX inference runtime | `onnxruntime-node` (server-only) | Installed, with `serverExternalPackages` set so Next does not bundle the native binary. |
 
 The file names above are what `src/lib/face-models.ts` lists. Renaming a file means editing that list.
-Neither `.onnx` file is committed to this repository: `public/models/*.onnx` is git-ignored, so the
-weights have to be placed on each deployment by the owner (§7).
+`public/models/*.onnx` is git-ignored, so nothing in this working tree adds weights to a future
+commit; they still have to be placed on each deployment by the owner (§7). Where a deployment's source
+comes from the GitHub remote rather than this tree, read §7 first: the owner has committed both files
+there, which changes what a build pulled from that repository receives.
 
 ### Model supply policy — this is the authoritative version
 
@@ -228,11 +230,23 @@ The remaining rows of the matrix need hardware:
 - The two `.onnx` files are **server-side inputs, not static assets**. Nothing fetches them into the
   browser; `src/server/face-runtime.ts` opens them from disk. On this machine that is
   `public/models/`, 0.23 MB for detection and 9.9 MB for the embedding model.
-- They are not committed. `public/models/*.onnx` is git-ignored, because biometric weights have no
-  business in a git host and the owner's rule is that the reviewed weights are the ones that run. The
-  consequence is unavoidable and should be read before a deploy is planned: **a deployment that builds
-  from the repository alone receives no models** and will report the engine as not ready. Whoever
-  deploys this has to place the two files at the same paths on whatever runs the server.
+- They are ignored in this working tree and they are committed on the GitHub remote. Both facts
+  matter and they pull in opposite directions, so read them together:
+  - `public/models/*.onnx` was added to `.gitignore` with this module, on the owner's stated rule that
+    the reviewed weights are the ones that run and that biometric weights have no business being
+    fetched by a build. No script, hook or runtime download obtains a model; that part is unchanged.
+  - The owner then committed the two files themselves, outside this repository's history as I wrote
+    it (`aece3a4 "Uploaded Models"`, on `main` of `mbasam313/skyward-attendance-tracker`). That is
+    their decision about their own assets, recorded here rather than reversed by me. The anonymous
+    GitHub API answers `404` for the repository, which is how a private repository presents to a
+    reader without credentials, so the weights are on a private remote — not published to a public
+    origin. The licence question for redistributing InsightFace-exported weights at all is still the
+    owner's to answer, and §3's provenance table is still blank for the fields that would settle it.
+  - The consequence for a deploy is the opposite of the one this section used to state: **a build that
+    pulls from that repository does receive both models**, which is why the hosted portal reports the
+    files as found. What that build historically lacked is the runtime package — see the Vercel note
+    further down this section.
+    Whoever deploys from anywhere else still has to place the two files at the paths above.
 - `next.config.ts` carries two settings for this module and nothing else about it changed:
   `serverExternalPackages: ["onnxruntime-node"]`, because the runtime `require`s a platform `.node`
   binding that a bundle cannot carry, and `outputFileTracingIncludes: { "/api/face/*": […] }`, so a
@@ -242,12 +256,33 @@ The remaining rows of the matrix need hardware:
   Components enabled and does not support that route segment export; Node.js is already the default
   runtime for a route handler here, which is what the native module needs. Anyone tempted to add it
   should check `node_modules/next/dist/docs/` first.
-- **Vercel is not verified.** Everything in §6 ran on this machine, on a persistent Node process.
-  Whether a serverless platform will load a 9.4 MB model per cold start, whether the traced file
-  layout survives its packaging, and what the memory and duration limits do to a burst of frames are
-  questions this repository has not answered, and no claim is made about them. The options that remain
-  honest are a persistent Node host, or an object-storage/attachment step the owner has to approve —
-  not a browser fallback, not a hosted recognition API.
+- **Vercel is not verified, and one hosted failure has now been explained without verifying it.**
+  Everything in §6 ran on this machine, on a persistent Node process — and, as of 9 Nov, also on
+  `npm run dev` on this machine, which reaches the same `ready` state with the same 128-d embedding.
+  A hosted deployment instead reported `package-missing`, and the reason found was mundane rather than
+  architectural: it was built from the commit before `onnxruntime-node` entered `package.json`, so the
+  package genuinely was not installed there. That is a stale build, not evidence about serverless
+  inference, and it must not be recorded as fixed until a build of the current commit says
+  `ready` on that URL. What remains unanswered, measured rather than assumed:
+  - `onnxruntime-node` does not ship its binaries in the tarball. Its `postinstall` runs
+    `node ./script/install`, which downloads and unzips them, so an install step that blocks or skips
+    lifecycle scripts yields a package that is present and still cannot be imported. Locally that
+    download produced 46 MB under `bin/napi-v6/linux/x64` (a 47,552,704-byte `libonnxruntime.so.1`
+    plus a 0.5 MB binding); the 294 MB in `node_modules` is all four platforms, not what one function
+    carries. Vercel states the maximum uncompressed size of a function as 250 MB, which leaves room
+    for the runtime and the 10 MB of weights — a documented limit, not a measurement of this build.
+  - Whether `outputFileTracingIncludes` is honoured by Vercel's own Next.js builder is unconfirmed; it
+    is designed for standalone output. If the weights are not traced, the card reads
+    `models-missing` instead, and `FACE_MODEL_DIR` is the intended answer.
+  - Cold start loads both sessions per instance, so the first frame after an idle period pays the
+    load; the rate limit is per instance, so its ceiling multiplies across instances.
+  - Whether the portal has the four sealing secrets on that project — `AUTH_SECRET`,
+    `QR_CREDENTIAL_KEY`, `SHARE_TOKEN_KEY` and `FACE_TEMPLATE_KEY` — is separate from the engine card
+    and is checked in the Vercel environment, not here.
+  The `face.runtime_failed` line in that function's log carries the dependency's own message, which
+  the page deliberately hides; it is the fastest way to tell the three causes apart. The options that
+  remain honest are a persistent Node host, or an object-storage/attachment step the owner has to
+  approve — not a browser fallback, not a hosted recognition API.
 - `FACE_TEMPLATE_KEY` is a fourth secret, in `.env.local`, git-ignored like the others. Without it
   the module refuses to seal rather than falling back to a weaker key; `npm run face:key` creates one.
   **Rotating it orphans every stored template** — the registrations survive, stop being openable, and

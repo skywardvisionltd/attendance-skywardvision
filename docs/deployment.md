@@ -18,7 +18,7 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`architecture.md
 | A Neon project and branch | `neon init` writes `.neon` and `.env.local`; both are git-ignored |
 | The thirteen tables, in migration order | `drizzle/0000…0009`, applied by `npm run db:migrate` — `0008` drops `audit_entries`, `0009` adds the two face tables additively and widens `attendance_source` |
 | Seven environment variables | §2 |
-| Two ONNX model files, **only if face recognition is to run** | `public/models/`, supplied by the owner and read from disk by the server — they are git-ignored, so a build that starts from the repository has to have them placed on it. Nothing downloads them; see [`face-recognition.md`](face-recognition.md) §3 and §7. |
+| Two ONNX model files, **only if face recognition is to run** | `public/models/`, read from disk by the server. They are git-ignored in this working tree and the owner has committed them to the GitHub remote, so a build pulled from that repository receives them; a build from any other source needs them placed by hand. Nothing downloads them — see [`face-recognition.md`](face-recognition.md) §3 and §7. |
 | TLS in front of the process | §5; HSTS is only sent when the proxy says `x-forwarded-proto: https` |
 | One admin account | `npm run admin:create` — there is no signup, no seed, and no default password anywhere |
 

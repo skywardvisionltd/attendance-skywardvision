@@ -380,9 +380,11 @@ run, 16 passed**, against the live branch on the fresh build.
 rendered portraits, so nothing here measures accuracy, false-accept or false-reject rates, and the
 0.45 / 0.06 thresholds are still uncalibrated. Vercel was not touched — §10 of the brief asked for an
 honest compatibility assessment, and the honest answer is that a persistent Node process works, this
-project's `next start` was measured, and a serverless deployment carrying a 9.9 MB model per cold start
-is an open question the git-ignored weights make more urgent, not less. The four browser suites were
-re-run against that same build after this section was first written — viewports, accessibility,
+project's `next start` was measured, `npm run dev` was measured reaching the same `ready` state, and a
+serverless deployment carrying a 9.9 MB model and a 46 MB native runtime per cold start is an open
+question — the one hosted failure reported so far was a build of the commit before the dependency
+entered `package.json`, which is a stale deployment, not an answer about serverless. The four browser
+suites were re-run against that same build after this section was first written — viewports, accessibility,
 click-through and the owner pass, each on its own, all green — and no browser suite drives a face
 dialog.
 The provenance table in `docs/face-recognition.md` §3 is still the owner's to complete.
