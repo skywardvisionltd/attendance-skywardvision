@@ -360,6 +360,20 @@ the ceiling is now 120, and the Settings floor for the check interval moved from
 interval the portal now allows is the fastest one the server can actually answer, so no company can
 configure a scanner that spends half its frames being refused.
 
+**A third defect, found on the hosted deployment rather than in the suite.** Vercel reported
+`package-missing` with both model files present, and the local suite could never have said so: this
+machine's `node_modules` is whole, so the native binding is always there. The cause is in
+`onnxruntime-node/dist/binding.js`, which requires
+``../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`` — an interpolated path
+a dependency tracer resolves only for the platform doing the tracing. Two builds of this repository,
+differing by one `outputFileTracingIncludes` entry, produced exactly the predicted manifests: without
+it the face routes trace the Windows binding and nothing else; with it they also trace the Linux
+binding and `libonnxruntime.so.1`. `npm run build` exit 0 and
+`scripts/_test_face_http.mts` 55 checks, 0 failures against a server restarted from that build
+(`.qa/binding_http.log`), still `ready` with a 128-d embedding. What that does **not** establish is
+the hosted outcome: Vercel's own builder honouring the option, and its install step running the
+package `postinstall` that downloads those bytes, are both still unmeasured here.
+
 **What was actually run.** `npm run typecheck` 0 errors and `npm run lint` silent. `npm run build`
 exit 0, with the four face routes landing as `ƒ` (dynamic). `scripts/_test_face_pipeline.mts` — every
 check in it is against a loaded session: tensor names and shapes read from the files, a detected face
@@ -382,8 +396,12 @@ rendered portraits, so nothing here measures accuracy, false-accept or false-rej
 honest compatibility assessment, and the honest answer is that a persistent Node process works, this
 project's `next start` was measured, `npm run dev` was measured reaching the same `ready` state, and a
 serverless deployment carrying a 9.9 MB model and a 46 MB native runtime per cold start is an open
-question — the one hosted failure reported so far was a build of the commit before the dependency
-entered `package.json`, which is a stale deployment, not an answer about serverless. The four browser
+question. A hosted `package-missing` report was traced to a real packaging cause and fixed here:
+`onnxruntime-node` loads its binding through a path assembled from `process.platform`, which a tracer
+resolves only for its own platform, so the function received the JavaScript and not the binary. The
+two builds compared in `docs/face-recognition.md` §7 are the evidence; the fix is one more entry in
+`outputFileTracingIncludes`, and it is unverified on the host until that project is rebuilt and the
+status read again. The four browser
 suites were re-run against that same build after this section was first written — viewports, accessibility,
 click-through and the owner pass, each on its own, all green — and no browser suite drives a face
 dialog.

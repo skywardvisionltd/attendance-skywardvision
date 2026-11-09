@@ -44,8 +44,20 @@ const nextConfig: NextConfig = {
   // tracer has no reason to look for them. Without this a serverless deployment gets the JavaScript
   // and a model directory that is not there. Scoped to `/api/face/*` rather than the whole build:
   // every other route of this portal has no business carrying 2 MB of biometric weights.
+  //
+  // The native half of the runtime needs the same treatment for the same reason, and this one is
+  // measurable rather than theoretical: `onnxruntime-node/dist/binding.js` loads it with
+  // `require(\`../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node\`)`, and an
+  // interpolated path is invisible to a dependency tracer, so a traced deployment receives `dist/`
+  // and fails the import while this machine, whose `node_modules` is whole, never notices. `linux/x64`
+  // is what a hosted Node function is; `libonnxruntime.so.1` beside the binding is not optional.
+  // The other three platforms in that directory are 250 MB of dead weight in a payload with a 250 MB
+  // ceiling, so they are not listed.
   outputFileTracingIncludes: {
-    "/api/face/*": ["./public/models/**"],
+    "/api/face/*": [
+      "./public/models/**",
+      "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**",
+    ],
   },
   turbopack: {
     rules: {

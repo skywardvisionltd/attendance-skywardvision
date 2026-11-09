@@ -244,36 +244,53 @@ The remaining rows of the matrix need hardware:
     owner's to answer, and §3's provenance table is still blank for the fields that would settle it.
   - The consequence for a deploy is the opposite of the one this section used to state: **a build that
     pulls from that repository does receive both models**, which is why the hosted portal reports the
-    files as found. What that build historically lacked is the runtime package — see the Vercel note
-    further down this section.
-    Whoever deploys from anywhere else still has to place the two files at the paths above.
+    files as found. What it did not receive is the runtime's native binding — §7 has the trace
+    manifest that shows it. Whoever deploys from anywhere else still has to place the two files at the
+    paths above.
 - `next.config.ts` carries two settings for this module and nothing else about it changed:
   `serverExternalPackages: ["onnxruntime-node"]`, because the runtime `require`s a platform `.node`
-  binding that a bundle cannot carry, and `outputFileTracingIncludes: { "/api/face/*": […] }`, so a
-  serverless build traces the weights alongside the routes that read them instead of shipping
-  JavaScript that points at an empty directory.
+  binding that a bundle cannot carry, and `outputFileTracingIncludes: { "/api/face/*": […] }`, which
+  now names two things: the weights **and** `./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**`,
+  because a traced deployment cannot discover the binding on its own (the next bullet is the
+  measurement of exactly that).
 - There is no `export const runtime = "nodejs"` on the face routes. This Next version has Cache
   Components enabled and does not support that route segment export; Node.js is already the default
   runtime for a route handler here, which is what the native module needs. Anyone tempted to add it
   should check `node_modules/next/dist/docs/` first.
-- **Vercel is not verified, and one hosted failure has now been explained without verifying it.**
-  Everything in §6 ran on this machine, on a persistent Node process — and, as of 9 Nov, also on
-  `npm run dev` on this machine, which reaches the same `ready` state with the same 128-d embedding.
-  A hosted deployment instead reported `package-missing`, and the reason found was mundane rather than
-  architectural: it was built from the commit before `onnxruntime-node` entered `package.json`, so the
-  package genuinely was not installed there. That is a stale build, not evidence about serverless
-  inference, and it must not be recorded as fixed until a build of the current commit says
-  `ready` on that URL. What remains unanswered, measured rather than assumed:
-  - `onnxruntime-node` does not ship its binaries in the tarball. Its `postinstall` runs
-    `node ./script/install`, which downloads and unzips them, so an install step that blocks or skips
-    lifecycle scripts yields a package that is present and still cannot be imported. Locally that
-    download produced 46 MB under `bin/napi-v6/linux/x64` (a 47,552,704-byte `libonnxruntime.so.1`
-    plus a 0.5 MB binding); the 294 MB in `node_modules` is all four platforms, not what one function
-    carries. Vercel states the maximum uncompressed size of a function as 250 MB, which leaves room
-    for the runtime and the 10 MB of weights — a documented limit, not a measurement of this build.
-  - Whether `outputFileTracingIncludes` is honoured by Vercel's own Next.js builder is unconfirmed; it
-    is designed for standalone output. If the weights are not traced, the card reads
-    `models-missing` instead, and `FACE_MODEL_DIR` is the intended answer.
+- **The hosted `package-missing` had a real cause, and it was found by reading a trace manifest.**
+  A deployment reported the inference package missing while listing both model files as present — so
+  the weights had arrived and the runtime had not, and that combination was worth chasing rather than
+  explaining away as a stale build (an earlier revision of this note blamed a build from before
+  `onnxruntime-node` entered `package.json`; that explanation is superseded, since a later build of
+  the current commit still reported it). The cause:
+  `onnxruntime-node/dist/binding.js` loads its native half as
+  ``require(`../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`)``. A path
+  assembled at runtime from `process.platform` is not something a dependency tracer can resolve for a
+  platform it is not running on. Measured in the build output, comparing two builds of this project
+  that differ only by that one tracing entry:
+
+  | Build | `.next/server/app/api/face/scan/route.js.nft.json` names |
+  | --- | --- |
+  | without the entry | `onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node` — the build host's own platform, and nothing else |
+  | with the entry | that file, plus `bin/napi-v6/linux/x64/onnxruntime_binding.node` and `bin/napi-v6/linux/x64/libonnxruntime.so.1` |
+
+  A Linux function built from the first row has the JavaScript that asks for a binding and no binding
+  to find, which is precisely what the portal said. The fix is the second row, in `next.config.ts`,
+  scoped to `/api/face/*`. What it costs: 46 MB under `bin/napi-v6/linux/x64` (that
+  `libonnxruntime.so.1` is 47,552,704 bytes, the binding 0.5 MB) beside the 10 MB of weights, against
+  the 250 MB maximum uncompressed size Vercel states per function. The other three platforms in that
+  directory are deliberately not listed.
+
+  Still open, because a manifest cannot answer them:
+  - Whether Vercel's builder honours `outputFileTracingIncludes` the way Next's standalone output
+    does. It is unconfirmed from here; **the deployment has to be rebuilt from this commit and the
+    status read again** before anything in this bullet is called fixed. If it now reports
+    `models-missing` instead, the tracing was ignored and `FACE_MODEL_DIR` is the intended answer.
+  - `onnxruntime-node` fetches those binaries during its `postinstall` (`node ./script/install`). If the
+    install step skips lifecycle scripts, the files never exist to be traced, the symptom is identical,
+    and no config change fixes it — that is the one alternative this evidence does not rule out. The
+    build log shows whether the download ran; the runtime log line `face.runtime_failed` carries the
+    import error the page hides.
   - Cold start loads both sessions per instance, so the first frame after an idle period pays the
     load; the rate limit is per instance, so its ceiling multiplies across instances.
   - Whether the portal has the four sealing secrets on that project — `AUTH_SECRET`,
