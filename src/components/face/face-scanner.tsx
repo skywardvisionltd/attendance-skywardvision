@@ -17,15 +17,16 @@ import { Button } from "@/components/ui/button";
 import { CAMERA_COPY, useFaceCamera } from "@/components/face/use-face-camera";
 import { FaceConfirmation } from "@/components/face/face-confirmation";
 import { EngineNotice } from "@/components/face/engine-notice";
-import { loadFaceEngine, type EngineStatus } from "@/components/face/face-engine";
-import { approveFaceAttendanceAction, recognizeFaceAction, type FaceApprovalState, type RecognitionState } from "@/server/actions/faces";
+import { scanFrame, useFaceStatus } from "@/components/face/face-engine";
+import { approveFaceAttendanceAction, type FaceApprovalState } from "@/server/actions/faces";
+import type { RecognitionState } from "@/lib/face-types";
 import type { ScanMode } from "@/components/scanner/scan-confirmation";
 
 export type FaceScannerProps = {
   timezone: string;
   /** `company_settings.face_recognition_enabled`, read server-side so the switch is authoritative. */
   enabled: boolean;
-  /** Frames are resized to this longest edge before the engine sees them. */
+  /** Frames are resized to this longest edge before they are sent for recognition. */
   maxImageSize: number;
   /** How often the loop is allowed to ask the server about a face. */
   frameIntervalMs: number;
@@ -35,8 +36,8 @@ export type FaceScannerProps = {
 
 /**
  * Where the scanner is between "camera off" and "attendance recorded". `no_face`, `multiple_faces`
- * and `processing` are the engine's own findings; everything after `matched` is the administrator's
- * decision, which is why the loop stops when it gets there.
+ * and `processing` are what the server reported about the last frame; everything after `matched` is
+ * the administrator's decision, which is why the loop stops when it gets there.
  */
 type Phase =
   | "waiting"
@@ -53,7 +54,7 @@ export function FaceScanner(props: FaceScannerProps) {
   // The mode is the administrator's decision and stays put: a match never changes it, and the
   // confirmation only ever offers the action belonging to the selected tab.
   const [mode, setMode] = useState<ScanMode>("check_in");
-  const [engine, setEngine] = useState<EngineStatus | null>(null);
+  const { status: engine, problem: statusProblem } = useFaceStatus();
   /** The last thing the loop learned. Null means "asking", which is what the banner should say. */
   const [reading, setReading] = useState<Reading | null>(null);
   const [scan, setScan] = useState<RecognitionState | null>(null);
@@ -66,17 +67,14 @@ export function FaceScanner(props: FaceScannerProps) {
   const busyRef = useRef(false);
   const scannerId = useRef<string | null>(null);
 
-  useEffect(() => {
-    void loadFaceEngine().then(setEngine);
-  }, []);
-
+  const engineReady = engine?.state === "ready";
   const matched = scan?.kind === "matched" ? scan : null;
   // A match is the only result that opens the approval dialog; every other kind is a sentence.
   const refusal = scan && scan.kind !== "matched" ? scan : null;
   const confirming = Boolean(matched && !outcome);
   const loopAllowed =
     props.enabled &&
-    engine?.kind === "ready" &&
+    engineReady &&
     camera === "live" &&
     props.gallerySize > 0 &&
     !confirming &&
@@ -85,38 +83,38 @@ export function FaceScanner(props: FaceScannerProps) {
 
   const phase: Phase = reading ?? (loopAllowed ? "searching" : "waiting");
 
-  /** One pass: a frame, the engine's reading of it, and the server's answer about who it is. */
+  /**
+   * One pass: a frame, compressed here and measured on the server, and whatever that server says
+   * about who it is.
+   *
+   * A frame with nobody in it, or with two people in it, is a banner rather than a refusal panel: it
+   * is the normal state of a camera pointed at a room, and stopping to explain it every second would
+   * make the scanner unusable. Anything the server actually decided — including a decision not to
+   * decide — stops the loop until the administrator looks again.
+   */
   const inspect = useCallback(async () => {
-    if (!loopAllowed || busyRef.current || engine?.kind !== "ready") return;
+    if (!loopAllowed || busyRef.current) return;
     busyRef.current = true;
 
     try {
-      const frame = grabFrame(props.maxImageSize);
+      const frame = await grabFrame(props.maxImageSize);
       if (!frame) {
         setReading("searching");
         return;
       }
 
-      const faces = await engine.engine.countFaces(frame);
-      if (faces === 0) {
+      setReading("processing");
+      const result = await scanFrame(frame.jpeg, scannerId.current ??= crypto.randomUUID());
+      setScan(result);
+
+      if (result.kind === "no_face") {
         setReading("no_face");
         return;
       }
-      if (faces > 1) {
+      if (result.kind === "multiple_faces") {
         setReading("multiple_faces");
         return;
       }
-
-      setReading("processing");
-      const embedding = await engine.engine.embed(frame);
-      const result = await recognizeFaceAction({
-        samples: Array.from(embedding),
-        embeddingDim: embedding.length,
-        faceCount: faces,
-        scannerId: (scannerId.current ??= crypto.randomUUID()),
-      });
-
-      setScan(result);
       setReading("result");
     } catch {
       setScan({
@@ -127,7 +125,7 @@ export function FaceScanner(props: FaceScannerProps) {
     } finally {
       busyRef.current = false;
     }
-  }, [engine, grabFrame, loopAllowed, props.maxImageSize]);
+  }, [grabFrame, loopAllowed, props.maxImageSize]);
 
   useEffect(() => {
     if (!loopAllowed) {
@@ -236,8 +234,8 @@ export function FaceScanner(props: FaceScannerProps) {
         </span>
       </div>
 
-      {!props.enabled || engine?.kind !== "ready" ? (
-        <EngineNotice enabled={props.enabled} engine={engine} />
+      {!props.enabled || !engineReady ? (
+        <EngineNotice enabled={props.enabled} status={engine} problem={statusProblem} />
       ) : null}
 
       {reading === "result" && refusal && !outcome ? (
@@ -261,9 +259,10 @@ export function FaceScanner(props: FaceScannerProps) {
       <p className="flex items-start gap-2 text-xs leading-relaxed text-ink-soft">
         <Search className="mt-0.5 size-4 shrink-0" aria-hidden />
         A face match identifies a stored template, not a living person in front of the camera —
-        that is why every mark still needs the administrator&rsquo;s confirmation, and why the
-        portal records the decision rather than the picture. The QR scanner remains the fallback for
-        any employee who is not registered.
+        that is why every mark still needs the administrator&rsquo;s confirmation, and why this
+        portal records the decision and throws the frame away. Each frame is measured on this
+        portal&rsquo;s own server and never on a service it does not run. The QR scanner remains the
+        fallback for any employee who is not registered.
       </p>
     </div>
   );

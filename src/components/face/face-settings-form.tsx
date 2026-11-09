@@ -1,11 +1,11 @@
 "use client";
 
 import { useActionState } from "react";
-import Link from "next/link";
 import { Check, CircleSlash, Save, TriangleAlert } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Field, FormActions, Input } from "@/components/ui/field";
+import { useFaceStatus } from "@/components/face/face-engine";
 import { FACE_MODEL_ASSETS } from "@/lib/face-models";
 import { saveFaceSettingsAction } from "@/server/actions/faces";
 import type { Settings } from "@/server/queries/settings";
@@ -115,7 +115,7 @@ export function FaceSettingsForm({ settings }: { settings: Settings }) {
 
           <Field
             errors={errors.faceFrameIntervalMs}
-            hint="How often the open camera is examined while the scanner waits for someone."
+            hint="How often the open camera is examined while the scanner waits for someone. The floor below is the server's own ceiling: it answers at most 120 frames a minute per session, so asking faster would only produce frames it refuses."
             htmlFor="faceFrameIntervalMs"
             label="Check interval (ms)"
           >
@@ -124,7 +124,7 @@ export function FaceSettingsForm({ settings }: { settings: Settings }) {
               id="faceFrameIntervalMs"
               invalid={Boolean(errors.faceFrameIntervalMs)}
               max={10000}
-              min={250}
+              min={500}
               name="faceFrameIntervalMs"
               step={50}
               type="number"
@@ -192,42 +192,56 @@ export function FaceSettingsForm({ settings }: { settings: Settings }) {
 }
 
 /**
- * The weights this deployment would need, named rather than fetched. Checking whether they are
- * actually present is the scanner's job — it is the page that would use them, and a settings screen
- * that asked for two missing files on every open would fill the console with 404s to report what one
- * sentence already says.
+ * What this deployment has, as the server reports it: the two weights, and where the runtime has
+ * got to.
+ *
+ * One status call, answered from what the process already knows rather than by loading a model into
+ * a page render, so an administrator can find out whether recognition works without opening the
+ * scanner and watching a camera fail. Presence is reported by role, not by path: the browser already
+ * knows the paths it is supposed to be given, and the server never sends the one it resolved.
  */
 function ModelFiles() {
+  const { status, problem } = useFaceStatus();
+
   return (
     <div className="mt-6 border-t border-line-soft pt-5">
       <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-soft">
         Model files this feature needs
       </p>
       <ul className="mt-3 flex flex-col divide-y divide-line-soft rounded-[8px] border border-line px-3">
-        {FACE_MODEL_ASSETS.map((asset) => (
-          <li className="flex items-start gap-2.5 py-2.5 text-sm" key={asset.path}>
-            <CircleSlash className="mt-0.5 size-4 shrink-0 text-ink-faint" aria-hidden />
-            <span className="min-w-0">
-              <span className="numeric block text-[13px] font-medium text-navy">{asset.path}</span>
-              <span className="block text-xs text-ink-soft">
-                {asset.role} — {asset.purpose}
+        {FACE_MODEL_ASSETS.map((asset) => {
+          const present = status?.models.find((model) => model.role === asset.role)?.present;
+          return (
+            <li className="flex items-start gap-2.5 py-2.5 text-sm" key={asset.path}>
+              {present ? (
+                <Check className="mt-0.5 size-4 shrink-0 text-positive" aria-hidden />
+              ) : (
+                <CircleSlash className="mt-0.5 size-4 shrink-0 text-ink-faint" aria-hidden />
+              )}
+              <span className="min-w-0">
+                <span className="numeric block text-[13px] font-medium text-navy">{asset.path}</span>
+                <span className="block text-xs text-ink-soft">
+                  {asset.role} — {asset.purpose}
+                </span>
               </span>
-            </span>
-          </li>
-        ))}
+              <span className="ml-auto text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-soft">
+                {present === undefined ? "Checking…" : present ? "Found" : "Missing"}
+              </span>
+            </li>
+          );
+        })}
       </ul>
+      <p className="mt-2.5 text-xs leading-relaxed text-ink-soft">
+        {status
+          ? status.message
+          : (problem ?? "Asking this deployment what its recognition engine can do…")}
+      </p>
       <p className="mt-2.5 text-xs leading-relaxed text-ink-faint">
-        These paths are not filled yet. The portal does not download weights and never substitutes
-        another model: they have to be the files the owner authorised, placed under{" "}
-        <span className="numeric">public/models/</span> on this deployment, with their provenance and
-        licences recorded in <span className="numeric">docs/face-recognition.md</span>.{" "}
-        <Link
-          className="font-medium text-cyan-deep transition-colors hover:text-cyan-press hover:underline"
-          href="/dashboard/face-scanner"
-        >
-          The face scanner
-        </Link>{" "}
-        reports whether they are present, because that is the page that would use them.
+        The portal does not download weights and never substitutes another model: they have to be the
+        files the owner authorised, placed under <span className="numeric">public/models/</span> on
+        this deployment, with their provenance and licences recorded in{" "}
+        <span className="numeric">docs/face-recognition.md</span>. Inference runs here, on this
+        server — no frame is sent to any outside recognition service.
       </p>
     </div>
   );

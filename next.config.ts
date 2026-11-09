@@ -36,6 +36,17 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  // The inference runtime is a native module: it `require`s a platform `.node` binding at load,
+  // which a bundle cannot carry. Opted out of bundling so the server uses plain `require`, exactly
+  // as `onnxruntime-node` ships it.
+  serverExternalPackages: ["onnxruntime-node"],
+  // The two weights are read from disk by the recognition routes, never imported as code, so the
+  // tracer has no reason to look for them. Without this a serverless deployment gets the JavaScript
+  // and a model directory that is not there. Scoped to `/api/face/*` rather than the whole build:
+  // every other route of this portal has no business carrying 2 MB of biometric weights.
+  outputFileTracingIncludes: {
+    "/api/face/*": ["./public/models/**"],
+  },
   turbopack: {
     rules: {
       "*.css": {

@@ -33,8 +33,10 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
-# local QA scratch: screenshots and the throwaway test-admin password
+# local QA scratch: screenshots, the throwaway test-admin password, and the synthetic
+# portraits the face suites measure against (they are not employee data, and they are not app assets)
 /.qa/
+/vibe_images/
 .qa-admin.json
 
 # vercel
@@ -46,3 +48,6 @@ next-env.d.ts
 
 # neon
 .neon
+
+# model weights are the owner's to place on a deployment, never to publish
+/public/models/*.onnx

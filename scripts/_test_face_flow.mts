@@ -588,9 +588,10 @@ expect("the fixture leaves no recognition attempt behind", Number(leftoverLogs[0
 console.log("\n— what this file did NOT prove —");
 console.log(
   [
-    "  · no camera was opened, and no real face was captured or matched;",
-    "  · no recognition model ran: the embeddings above are arithmetic fixtures that",
-    "    exercise storage, thresholds and permissions, not discrimination between people;",
+    "  · no camera was opened, and no real frame was decoded: every embedding above is an",
+    "    arithmetic fixture that exercises storage, thresholds and permissions. The models that",
+    "    turn pixels into those numbers are measured in scripts/_test_face_pipeline.mts, and the",
+    "    routes an actual browser calls are driven over HTTP in scripts/_test_face_http.mts;",
     "  · therefore nothing here measures accuracy, false-accept or false-reject rates,",
     "    nor calibrates the default threshold for this office's cameras and lighting;",
     "  · and no liveness check exists to test — the portal cannot tell a face from a",

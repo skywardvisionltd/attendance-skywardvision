@@ -269,10 +269,12 @@ its limits and its hardware test matrix are owned by
   is a name, a roster photo URL, a similarity figure and an opaque ticket. `/api/employees/search`,
   every export, every public page and every log line are template-free by construction — they never
   select those columns.
-- **No image is ever stored.** Not a camera frame, not a captured crop, not a thumbnail of one. The
-  review step in enrollment paints the `ImageData` into a `<canvas>` in the page rather than encoding
-  a JPEG to show it back, so a rejected capture leaves no copy behind. The `quality` jsonb column is
-  constrained by what the code writes into it: dimensions, luminance, the last failure reason.
+- **No image is ever stored.** The scan and enroll requests carry a JPEG of what the camera just saw,
+  and the server decodes it, embeds it and drops it: no frame, crop or thumbnail is written to the
+  database or to disk, and `src/server/log.ts` never sees one. The review step in enrollment paints
+  the `ImageData` into a `<canvas>` in the page rather than encoding a JPEG to show it back, so a
+  rejected capture leaves no copy behind. The `quality` jsonb column is constrained by what the code
+  writes into it: dimensions, luminance, the last failure reason.
 - **Recognition is not attendance.** A match writes a `face_recognition_logs` row and returns a ticket;
   the `attendance_sessions` row appears only when an administrator presses approve, and that call
   re-opens the ticket, re-checks that the registration is still `registered` and the employee still
@@ -282,20 +284,26 @@ its limits and its hardware test matrix are owned by
 - **Enrollment cannot happen without a recorded consent moment.** `consent_confirmed_at` is written
   before any template exists, and `finishFaceEnrollment` refuses samples that fail their shape rules —
   so a browser cannot park an arbitrary blob in a column labelled biometric.
-- **Inference runs in the administrator's browser, not on the server.** There is no Python process, no
-  server-side model bundle, and no call to any hosted face service; the request a scanner makes carries
-  a numeric embedding, never a photograph. That is what makes the module deployable on Vercel at all,
-  and it is also why a camera frame never traverses the network in the first place.
-- **Model supply is an owner decision, deliberately left open.** The two `.onnx` files this module needs
-  must be exported by the owner from their own authorised local InsightFace checkout and placed at the
-  two paths `src/lib/face-models.ts` names. There is no automated download step anywhere in the
-  repository, no mirror, no bundled copy of the weights, and no link to any third-party model
-  repository — in code, in the UI, or in these documents. The runtime package is likewise not installed
-  on the project's behalf; until the owner authorises both, the scanner reports which files are missing
-  and does nothing else. An unauthorised substitute must fail as a missing capability, never as a
+- **Inference runs on the server, in this app's own Node process.** `onnxruntime-node` loads the two
+  weights once (`src/server/face-runtime.ts`) and does the detection, alignment and embedding behind
+  `/api/face/*`. There is no Python process, no separate vision service, and no call to any hosted face
+  service; the browser neither loads a model nor runs one, so the client cannot choose what a match
+  means. The consequence is the trade this module made on 2026-11-09: a camera frame now crosses the
+  network on every scan, which is why the four routes authenticate before they decode anything, why the
+  response headers say `no-store`, and why nothing on that path persists the image.
+- **Model supply remains an owner decision.** The two `.onnx` files are exported by the owner from
+  their own authorised local InsightFace checkout and live at the two paths `src/lib/face-models.ts`
+  names. There is no automated download step anywhere in the repository, no mirror, no committed copy
+  of the weights, and no link to any third-party model repository — in code, in the UI, or in these
+  documents. `onnxruntime-node` is the inference dependency the owner authorised with the architecture
+  change; adding a second one, especially a browser runtime, is a fresh authorisation, not an
+  implementation detail. An unauthorised substitute must fail as a missing capability, never as a
   silently weaker model.
-- **Rate limiting is a brake, not a boundary.** Recognition is capped at 30 gallery reads a minute per
-  admin *per server instance*; what actually protects the gallery is `requireAdmin()` on every call.
+- **Rate limiting is a brake, not a boundary.** Recognition is capped at 120 attempts a minute per
+  admin *per server instance* — set against the fastest interval the scanner is allowed to ask for, so
+  a stuck tab gets refused frames instead of saturating the process. What actually protects the gallery
+  is `getAdmin()` on all four routes and `requireAdmin()` on the server actions; a limit an attacker
+  could not exceed is not a permission check.
 - **And the honest limit:** there is no liveness detection, so nothing here distinguishes a person from
   a photograph of a person, and the thresholds have never been calibrated against this company's
   cameras. The approval click is a human control, not a technical one.
@@ -429,19 +437,23 @@ Not proven, recorded here rather than glossed:
   `npm audit` before a real deployment is a manual step; see [`deployment.md`](deployment.md).
 - No formal penetration test or compliance certification has been performed, and nothing here should
   be read as claiming one.
-- **Nothing about face *recognition* has been measured; some of the surrounding authorisation has.**
-  What is measured, on the current build: the three `/dashboard/face-scanner` routes appear in
-  `_qa_security_probes`' `ADMIN_READS`, so anonymous and forged-cookie reads of each are checked against
-  the rendered body for any DB-derived string, and `_test_face_flow.mts` exercises sealing, shape rules,
-  thresholds, tickets, permissions and the face-sourced attendance write — against arithmetic fixtures,
-  and it prints that on its way out. What is not measured: no model has run and no camera has been
-  opened, so the discrimination claims — that two different people score apart, that the default
-  threshold admits the right person and refuses the wrong one — are untested, and the claim that a
-  camera frame never leaves the device is read out of `use-face-camera.ts` rather than observed on a
-  network. Neither has a face dialog ever been driven in a browser: the disable and delete
-  confirmations only render on a `registered` row, and none can exist without weights. The hardware rows
-  of the matrix in [`face-recognition.md`](face-recognition.md) §6 are what close this, and they need
-  weights the owner has authorised first.
+- **Face recognition now runs for real, and its discrimination is still unmeasured.** What is checked on
+  the current build: the three `/dashboard/face-scanner` routes appear in `_qa_security_probes`'
+  `ADMIN_READS`, so anonymous and forged-cookie reads of each are checked against the rendered body for
+  any DB-derived string; `_test_face_flow.mts` exercises sealing, shape rules, thresholds, tickets,
+  permissions and the face-sourced attendance write; `_test_face_pipeline.mts` loads both weights and
+  reads their actual tensor metadata, then runs detection, alignment and embedding over synthetic
+  portraits; and `_test_face_http.mts` drives the four `/api/face` routes over HTTP against a running
+  server — an anonymous POST, a forged-cookie POST, a status reply that reached `ready` only by
+  inference, an enrollment whose template came from the pixels it was sent, a match that wrote no
+  attendance row, and a burst the rate limit refused. What is not measured: the frames are rendered
+  portraits rather than this office's cameras and no employee is enrolled, so the discrimination
+  claims — that two different people score apart, that the default threshold admits the right person
+  and refuses the wrong one — remain untested, and a printed photograph is still expected to pass.
+  Nothing above ran on a deployment; §6c's Vercel question is open. And no browser suite has ever
+  driven a face dialog, because none of them enrolls: the disable and delete confirmations render only
+  on a `registered` row, so their wording is verified at the data level by `_test_face_flow.mts` and
+  not in a browser.
 
 ## 12. What is deliberately not here
 
@@ -453,10 +465,11 @@ issued under the old value (sessions die, sealed tokens must be re-issued, and a
 `FACE_TEMPLATE_KEY` silently invalidates every face registration — §6c), which is why
 `docs/deployment.md` treats rotation as a planned operation rather than a config edit.
 
-Face recognition additionally ships with **no liveness detection and no authorised model** (§6c and
+Face recognition additionally ships with **no liveness detection** (§6c and
 [`face-recognition.md`](face-recognition.md)): no blink or head-pose challenge presented as
-anti-spoofing, no server-side face pipeline, and no hosted recognition call of any kind. The scanner
-is functional up to the point where a model would run and stops there, saying which files it wants.
+anti-spoofing, no server-side face service beyond this app's own process, and no hosted recognition
+call of any kind. A photograph of a face is expected to be accepted, and the approval click in front of
+the attendance row is the control that catches it — a human control, not a technical one.
 
 And, as of the owner's November 2026 request, **no activity history of any kind**: no `audit_entries`
 table, no `/dashboard/audit-logs` screen, no export of either, no retention rule and no purge job —

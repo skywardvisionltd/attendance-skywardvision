@@ -22,8 +22,9 @@ export type CameraStatus =
 export const CAMERA_COPY: Record<CameraStatus, { title: string; body: string }> = {
   idle: {
     title: "Camera is off",
-    body: "Start the camera when the employee is ready. Nothing is read until it is running, and a " +
-      "camera frame never leaves this device: only the numeric embedding built from it is sent.",
+    body: "Start the camera when the employee is ready. Nothing is read until it is running. Once it " +
+      "is, each frame the scanner checks goes to this portal's own server, is measured there and is " +
+      "not kept — no frame and no template is ever sent to an outside service.",
   },
   starting: {
     title: "Waiting for permission…",
@@ -61,11 +62,19 @@ export const CAMERA_COPY: Record<CameraStatus, { title: string; body: string }> 
 } as const;
 
 /**
+ * One frame, twice: the pixels a page draws and measures locally, and the compressed copy the
+ * recognition server decodes. They are the same frame, so a thumbnail cannot disagree with a match.
+ */
+export type GrabbedFrame = { pixels: ImageData; jpeg: Blob };
+
+/**
  * One camera, one stream, released on unmount.
  *
- * Frames are read from the video element into a canvas the size the engine expects; the video
- * itself is never uploaded and never written to a log. The stream is held in a ref rather than
- * state so that re-renders cannot orphan a track and leave the recording indicator lit.
+ * A frame is drawn once into a canvas at the size the settings ask for and read out of it twice: as
+ * pixels, for the thumbnail and the brightness figures a browser can measure itself, and as a JPEG,
+ * which is what the recognition server decodes. The video element is never uploaded, no frame is
+ * ever written to a log, and the stream is held in a ref rather than state so that re-renders cannot
+ * orphan a track and leave the recording indicator lit.
  */
 export function useFaceCamera() {
   const [status, setStatus] = useState<CameraStatus>("idle");
@@ -122,11 +131,15 @@ export function useFaceCamera() {
   }, [stop]);
 
   /**
-   * The current frame, downscaled to `size` on its longest edge — the only resizing the pipeline
-   * does here, so a 4K webcam and a phone produce the same input for the engine and the same
-   * upload size for enrollment.
+   * The current frame, downscaled to `size` on its longest edge — the only resizing done here, so a
+   * 4K webcam and a phone produce the same pixels for the browser and the same upload for the
+   * server.
+   *
+   * JPEG rather than raw pixels: a 480×360 frame is 1.4 MB of RGBA and around 40 KB compressed, and
+   * an enrollment is six of them in one request. The compression is the reason `jpeg-js` sits on the
+   * server: it decodes exactly what `canvas.toBlob` produced here.
    */
-  const grabFrame = useCallback((size: number): ImageData | null => {
+  const grabFrame = useCallback(async (size: number): Promise<GrabbedFrame | null> => {
     const video = videoRef.current;
     if (!video || video.readyState < 2 || video.videoWidth === 0) return null;
 
@@ -149,7 +162,10 @@ export function useFaceCamera() {
     context.drawImage(video, 0, 0, width, height);
     context.restore();
 
-    return context.getImageData(0, 0, width, height);
+    const pixels = context.getImageData(0, 0, width, height);
+    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+
+    return jpeg ? { pixels, jpeg } : null;
   }, []);
 
   return { status, videoRef, start, stop, stopScanning, grabFrame };

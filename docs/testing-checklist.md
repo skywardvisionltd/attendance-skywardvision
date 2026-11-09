@@ -5,7 +5,18 @@ linked Neon branch. Results are copied from the logs in `.qa/`, not asserted fro
 suite has not been re-run since a change, the date in this file is the honest answer to "is it green
 for that change?".
 
-**Last full pass: 9 November 2026**, with the face module and the `removeFaceRegistration()` move into
+**Last full pass: 9 November 2026, later the same day**, with the server-side ONNX runtime in it,
+against a production build served on `:3111` (`npx next start -p 3111`, `Ready in 668ms`): the sixteen
+non-browser suites ran in order in one process and all sixteen passed (`.qa/regression-runtime.log`),
+and two of those sixteen now load both models and run real inference inside the chain. The four browser
+suites were then re-run against that same build, one at a time: `_qa_viewports` 140 measurements with
+**no browser notices at all**, `_qa_accessibility` 22 screens × 2 widths with 0 findings,
+`_qa_click_through` 17 checks and `_qa_owner_pass` 48 checks, both green
+(`.qa/runtime_viewports.log`, `.qa/runtime_a11y.log`, `.qa/runtime_click.log`, `.qa/runtime_owner2.log`).
+`_qa_security_probes` re-ran on the same build — 198 assertions, 1 skip, 0 problems
+(`.qa/runtime_probes.log`). Nothing was published to any public origin.
+
+**Previous full pass: 9 November 2026**, with the face module and the `removeFaceRegistration()` move into
 `src/server/deletion.ts` in it, against a production build served on `:3212` (`npx next start -p 3212`,
 `Ready in 544ms`): the fourteen non-browser suites ran in order in one process and all fourteen passed
 (`.qa/regression-face.log`), the four browser suites each ran on their own against that same build, and
@@ -18,12 +29,17 @@ the `:3212` these numbers come from — each holding the `.next` directory it st
 then answers with 500s on `/_next/static/*.js` and `ChunkLoadError` in the page. That is exactly how one
 viewport run managed to report 50 of 140 measurements failing while the app was fine; the same script
 against a server started after the build reported 0. Check which build a port is holding before
-believing a browser failure.)
+believing a browser failure. The same trap is still set: stopping the background task that launched a
+`next start` kills the wrapper and not the server, so `:3111` and `:3115` were both still answering
+after their tasks were reported stopped. Before trusting a port, list the `node.exe` processes whose
+command line names it — `Get-CimInstance Win32_Process -Filter "Name='node.exe'"` — and stop those
+PIDs, then confirm the port answers nothing.)
 
 What the removal changed in the harness: `scripts/_qa_phase5_audit.mts` and `scripts/_peek_audit.mts`
 are deleted, `scripts/_qa_db_integrity.mts` asks 17 questions rather than 19, and
-`scripts/_qa_regression.mts` ran thirteen non-browser suites rather than fourteen. It is back to
-fourteen now, with `_test_face_flow` added by the face module.
+`scripts/_qa_regression.mts` ran thirteen non-browser suites rather than fourteen. The face module
+took it back to fourteen with `_test_face_flow`, and to sixteen with `_test_face_pipeline` and
+`_test_face_http` once the weights arrived and the models began running on the server.
 
 Browser markup is measured against a production build because a long-running `next dev` process keeps
 serving the partial-prerendered shell it captured before the change: against the dev server on `:3000`
@@ -68,7 +84,9 @@ Two rules that exist because breaking them produced false failures, not real one
 | `_test_account` | admin credential rules on throwaway fixtures: scrypt hashing, session-version bump signing everyone else out, no dummy admin | PASS 9 Nov, 14 s |
 | `_test_departments_settings` | department CRUD constraints and the singleton company settings row, both through the same statements the actions run | PASS 9 Nov, 20 s |
 | `_test_deletions` | the destructive paths on probe rows the suite creates: an employee delete emptying all seven tables including the live share-link row, a department delete that leaves its people unassigned, a reports-window delete that stops at its boundary, and a failing second statement rolling the first back | PASS 9 Nov, 32 s — 19 checks |
-| `_test_face_flow` | everything in the face module that does not need a camera: AES-256-GCM template sealing (round trip, single-byte tamper, wrong-key refusal), the shape rules a browser-submitted template must survive including NaN and Infinity, the matcher's threshold and ambiguity decisions, match-ticket forgery and expiry, the enrollment lifecycle on the live branch (`pending` written with consent and no template, a refused attempt left as `failed`, restart not forking the identity, gallery inclusion by embedding width, disable and re-enable), a `source = 'face'` attendance day that the unique index stops from duplicating, and a registration delete that leaves the person and their history alone. It prints, on purpose, what it did not prove: no model ran, so no accuracy claim is made anywhere in its output | PASS 9 Nov, 23 s — 72 checks, 0 failures |
+| `_test_face_flow` | everything in the face module that does not need a camera: AES-256-GCM template sealing (round trip, single-byte tamper, wrong-key refusal), the shape rules a submitted template must survive including NaN and Infinity, the matcher's threshold and ambiguity decisions, match-ticket forgery and expiry, the enrollment lifecycle on the live branch (`pending` written with consent and no template, a refused attempt left as `failed`, restart not forking the identity, gallery inclusion by embedding width, disable and re-enable), a `source = 'face'` attendance day that the unique index stops from duplicating, and a registration delete that leaves the person and their history alone. It prints, on purpose, what it did not prove: no model ran, so no accuracy claim is made anywhere in its output | PASS 9 Nov, 23 s — 72 checks, 0 failures |
+| `_test_face_pipeline` | the models themselves, in process: both ONNX sessions load, their tensor names, shapes and dynamic output lengths are read off the files rather than assumed, and synthetic portraits go through decode → YuNet detection → landmark alignment → 112×112 warp → SFace embedding → cosine comparison. It prints the measured similarities (same person 0.83–0.92, two different people 0.42), refuses the negatives a detector has to earn — a flat frame, a two-person frame, bytes that are not an image — and writes the aligned crops to `.qa/face-fixtures/` so the geometry can be looked at instead of trusted. On rendered portraits, so it measures the chain, not the office | PASS 9 Nov, 6 s — 36/36 checks |
+| `_test_face_http` | the four `/api/face` routes over HTTP against a running production build, which is the only place their boundary guarantees exist: anonymous and forged-cookie callers refused on all four with nothing registered behind them, status reaching `ready` through a real smoke test with no path or package name in the payload, enrollment deriving its template from the pixels it was sent and refusing 1/0/13-frame and two-person uploads, a match whose ticket opens to the right person while `attendance_sessions` for that employee stays at zero rows, a second person not matched, and a 24-wide burst the per-session frame ceiling refuses | PASS 9 Nov, 58 s — 55 checks. Its own closing note says what it did not prove: the approval click, a real camera, and anything about a deployment |
 | `_qa_db_integrity` | 17 read-only questions against the live data — duration arithmetic, orphan rows, duplicate links, unique hashes. It asked 19 while `audit_entries` existed; the two audit aggregates left with the table. It asks **nothing** about `employee_face_profiles` or `face_recognition_logs`: those invariants are covered by `_test_face_flow`'s own leftover checks, not here | PASS 9 Nov, 10 s, 17/17 zero problems |
 
 ## 3. Screens and documents (HTML the server streamed)
@@ -83,10 +101,10 @@ Two rules that exist because breaking them produced false failures, not real one
 
 | Suite | Proves | Last result |
 | --- | --- | --- |
-| `_qa_viewports` | every screen at 360/375/390/430/768/1024/1280/1440 measured from clipped boxes, plus screenshots in `.qa/render` | PASS 9 Nov — 140 screen/width measurements, 0 failing (`.qa/face_viewports.log`). The three face screens are now in the list, which is why the count is 140 rather than 116. The only browser notices left are the two 404s per face-scanner width, which are the point of that page: the engine seam asking for `models/face_detection.onnx` and `models/face_embedding.onnx`. The settings card used to ask too, once per width for nothing, and does not any more. The reports screen still seeds one attendance row for its own run, so the charts are measured with data in them |
-| `_qa_accessibility` | WCAG 2.2 AA measured in the rendered page: names, contrast against composited backgrounds, focus order and rings, target sizes, heading structure | PASS 9 Nov, 161 s — 22 screens × 2 widths, 0 findings (`.qa/face_accessibility.log`); the three face screens joined the 19. The worst text contrast on any of them is 4.63:1, above the floor the suite enforces, and the scanner's own engine notice reads at 4.81:1 |
-| `_qa_click_through` | the profile panel driven by real DOM events: typed text, ticked boxes, confirm sheet, publish/revoke badge — each write checked in the page and in the server's own read. It checked the audit trail as well until that table was dropped | PASS 9 Nov, 88 s — 17 checks, 0 failures (`.qa/face_click.log`). Two earlier attempts died in the script's own setup or mid-navigation with `UND_ERR_CONNECT_TIMEOUT` reaching Neon (`.qa/face_click_timeout.log`); that is the branch being unreachable from the harness process, not a failure of the portal, and the third attempt ran the whole flow green |
-| `_qa_owner_pass` | the destructive controls driven in a real browser and then cancelled: every delete dialog read for what it promises and its password (and typed-name) gate, the settings reset card, the reports charts opened by hover and by Tab, the profile gate typed through, and the 404 — with the row counts of the reports window re-read afterwards to prove nothing went | PASS 9 Nov, 141 s — 48 checks, 0 failures (`.qa/face_owner.log`). It covers no face control, and cannot yet: the disable and delete dialogs only exist on a `registered` row, and no row can reach that status without a model. The password gate in front of the face delete is therefore untested in a browser |
+| `_qa_viewports` | every screen at 360/375/390/430/768/1024/1280/1440 measured from clipped boxes, plus screenshots in `.qa/render` | PASS 9 Nov, again later the same day against the server-side inference build — 140 screen/width measurements, 0 failing, and **no browser notices at all** (`.qa/runtime_viewports.log`). The two 404s per face-scanner width that the previous pass tolerated and explained are gone, which is the architecture change showing up where it should: the weights are read by the server, so no page asks for them any more. The three face screens are still in the list, which is why the count is 140 rather than 116. The reports screen now measures a day that is already on the branch instead of inserting one and deleting it — the unique index on `(employee_id, work_date)` used to make an interrupted run's leftover fatal for the next one |
+| `_qa_accessibility` | WCAG 2.2 AA measured in the rendered page: names, contrast against composited backgrounds, focus order and rings, target sizes, heading structure | PASS 9 Nov, again later the same day against the server-side inference build — 22 screens × 2 widths, 0 findings (`.qa/runtime_a11y.log`). The three face screens are still among the 22. The worst text contrast on any of them is 4.63:1, on the registration flow's step caption, above the floor the suite enforces; the scanner itself measures 5.08:1 with its engine notice, status panels and tabs rendered — which is the same page the engine now answers from the server rather than from a browser seam |
+| `_qa_click_through` | the profile panel driven by real DOM events: typed text, ticked boxes, confirm sheet, publish/revoke badge — each write checked in the page and in the server's own read. It checked the audit trail as well until that table was dropped | PASS 9 Nov, again later the same day against the server-side inference build — 17 checks, 0 failures (`.qa/runtime_click.log`). The same flow it covered before — attendance tick, publish, revoke, the old address refused — driven against the build whose `/api/face/*` routes now answer from a loaded engine, and it still ends with the profile published again at a new address, which the suite reports rather than hides. Two attempts in the earlier pass died in the script's own setup or mid-navigation with `UND_ERR_CONNECT_TIMEOUT` reaching Neon (`.qa/face_click_timeout.log`); that was the branch being unreachable from the harness process, not a failure of the portal |
+| `_qa_owner_pass` | the destructive controls driven in a real browser and then cancelled: every delete dialog read for what it promises and its password (and typed-name) gate, the settings reset card, the reports charts opened by hover and by Tab, the profile gate typed through, and the 404 — with the row counts of the reports window re-read afterwards to prove nothing went | PASS 9 Nov, again later the same day against the server-side inference build — 48 checks, 0 failures (`.qa/runtime_owner2.log`). It covers no face control, and cannot yet: the disable and delete dialogs only exist on a `registered` row, and nothing has been enrolled from a real camera. The password gate in front of the face delete is therefore untested in a browser. The first attempt at this pass wrote a log that could not be believed — the same `.qa/runtime_owner.log` was open in two processes at once, so its `ok` lines and its failure list disagreed, and one run died on an unsettled top-level await mid-navigation. Re-run alone into its own file, it is green. That is the harness rule about one browser suite at a time, cost by an interleaved log rather than by a shared Chrome port |
 
 ## 5. Security probes
 
@@ -101,7 +119,8 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
 | --- | --- |
 | dev server `:3111` | PASS — 160 assertions, 0 problems (`.qa/probes-2.log`). Predates the Activity History removal and has not been re-run against a dev server since |
 | production build `:3210` | PASS 9 Nov — 192 assertions, 1 skip, 0 problems (`.qa/probes-prod.log`); the skip is the retired-employee check, which needs a retired person on the branch |
-| production build `:3212`, face build | PASS 9 Nov — 198 assertions, 1 skip, 0 problems (`.qa/probes-face.log`). `ADMIN_READS` grew the three face routes, so "anonymous cannot read" and "a forged cookie cannot read" are now measured on each of them: six more assertions, all green, and no DB-derived string in any anonymous body |
+| production build `:3212`, face build | PASS 9 Nov — 198 assertions, 1 skip, 0 problems (`.qa/probes-face.log`). `ADMIN_READS` grew to include the three face **pages**, so "anonymous cannot read" and "a forged cookie cannot read" are now measured on each of them: six more assertions, all green, and no DB-derived string in any anonymous body |
+| production build `:3111`, server-side inference build | PASS 9 Nov, later the same day — 198 assertions, 1 skip, 0 problems (`.qa/runtime_probes.log`): the same set asked of the build whose `/api/face/*` routes now load both models in the Node process. What it does **not** cover is those four routes themselves — the probes ask pages, not POST boundaries, and the anonymous and forged-cookie refusals on `scan`, `enroll`, `detect` and `status` are measured by `scripts/_test_face_http.mts` instead |
 
 ## 6. Build gates
 
@@ -124,13 +143,20 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
 | anything that writes a row | the matching `_test_*` suite + `_qa_db_integrity`. There is no audit suite to run any more, and nothing checks that a write left a trace behind |
 | `src/server/deletion.ts`, `confirm-password.ts` or a delete dialog | `_test_deletions`, then `_qa_owner_pass` for the dialog itself — noting that `_qa_owner_pass` opens no face dialog, so `removeFaceRegistration()`'s password gate is checked at the data level only |
 | a chart, the 404 or the public gate markup | `_qa_owner_pass` |
-| the face module: `faces.ts`, `face-templates.ts`, `face-match.ts`, `face-secret.ts`, `face-ticket.ts`, `queries/faces.ts` | `_test_face_flow` — it is the only suite that reads those tables, and `_qa_db_integrity` asks nothing about them |
+| the face module's data path: `faces.ts`, `face-templates.ts`, `face-match.ts`, `face-secret.ts`, `face-ticket.ts`, `queries/faces.ts` | `_test_face_flow` — it is the only suite that reads those tables, and `_qa_db_integrity` asks nothing about them |
 | a face screen's markup | `_qa_viewports` and `_qa_accessibility`, both of which now include the three face routes |
-| the browser inference seam (`components/face/**`) | nothing covers it, and nothing can until authorized weights exist: see §8 |
+| the inference path: `face-runtime.ts`, `face-pipeline.ts`, `face-frame.ts`, `face-capture.ts`, `src/app/api/face/**` | `_test_face_pipeline` (the models themselves, in process) and `_test_face_http` (the same code behind the routes, over HTTP, against a running build). Neither opens a camera: `getUserMedia`, the preview and the approval click belong to the browser suites, and none of them enrolls |
 | a migration | read the SQL, `npm run db:backup`, then `_qa_db_integrity` against the branch |
 
 ## 8. What no suite covers, stated plainly
 
+- **A harness row the owner has not agreed to.** One earlier `_qa_viewports` run was interrupted after
+  it inserted its probe attendance and before it deleted it, so the live branch still carries a
+  complete manual day for `SV-012` on 2026-11-09 (09:00→17:00 UTC, 28 800 s, row
+  `b37b39d2-03a0-4fc1-b3c9-5d173fd0802c`). It is not the portal's data and it is not the owner's. The
+  suite no longer inserts at all — it measures a day already present and leaves it — so removing this
+  one row is a decision for the owner, made in the app or knowingly in SQL, not something a harness
+  should tidy away.
 - **The site reset.** `resetCompanyData()` is never called by a harness: it empties the branch it
   runs against, and the probe-row pattern every other suite uses cannot survive it. Its guards —
   password, the word `RESET`, the refusal to wipe an already-empty database — are read, not executed.
@@ -146,7 +172,8 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
 - **More than one process.** The login throttle and the in-memory caches are per-instance; behaviour
   across replicas is designed for, not demonstrated.
 - **A real camera.** The scan path is exercised by submitting a credential through the same flow the
-  page uses; `getUserMedia` and `BarcodeDetector` need a phone and a person.
+  page uses; `getUserMedia`, `BarcodeDetector` and the face scanner's own frame grab need a phone and
+  a person. What the harness does instead is hand the routes JPEGs rendered from source portraits.
 - **A restore drill.** `npm run db:backup` has produced a file and the counts it printed match the
   branch; restoring that file into a fresh branch has not been performed.
 - **A printed card.** The PDF's bytes, text and geometry are asserted; the card has not been printed.
@@ -154,15 +181,18 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
   not a substitute for NVDA or VoiceOver over the admin flows.
 - **Load.** The timings in `deployment.md` §7 measure single requests. Nothing here is a concurrency
   test, and no queueing, connection-pool exhaustion or scale-to-zero cold-start number is claimed.
-- **Any face recognition at all.** No model has been supplied, so nothing has ever detected a face,
-  embedded one, or compared two. `_test_face_flow` proves the storage, crypto, thresholds and
-  permissions around that missing capability with arithmetic fixtures and says so on screen; the
-  accuracy, false-accept and false-reject figures a real office needs are still absent, as is the
-  packet capture that would show a camera frame staying on the device.
-- **A face dialog.** `_qa_owner_pass` opens no face control, and structurally cannot yet: the disable
-  and delete confirmations only render on a `registered` row. So `removeFaceRegistration()`'s password
-  gate has never been clicked, only called — by `_test_face_flow`, one layer below the action that
-  checks the password.
+- **Recognition quality on real faces.** Both models load, run and are measured against each other, so
+  detection, alignment and embedding are no longer a missing capability — but every frame that proved
+  it was a rendered portrait, no employee is enrolled, and the 0.45 / 0.06 figures have never been
+  swept against this company's cameras, lighting or faces. The accuracy, false-accept and false-reject
+  numbers an office needs are still absent, and so is the packet capture that would show what a frame
+  does on the way to the server.
+- **A face dialog.** `_qa_owner_pass` opens no face control, and none of the browser suites enrolls:
+  the disable and delete confirmations only render on a `registered` row, which no harness produces
+  from a page. So `removeFaceRegistration()`'s password gate has never been clicked, only called — by
+  `_test_face_flow`, one layer below the action that checks the password. The scanner's own dialog is
+  closer than it was — `_test_face_http` now produces a real match and a real ticket — but the click
+  that turns it into attendance is still opened only by the server function in `_test_face_flow`.
 - **Liveness.** None exists, so none is tested. A printed photograph of an enrolled person is expected
   to be accepted by the matcher, and the approval click is the only thing standing between that and an
   attendance record.

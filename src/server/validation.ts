@@ -385,30 +385,14 @@ export const faceProfileRefSchema = z.object({
   profileId: uuid("Missing face registration"),
 });
 
-/** One capture session's worth of samples, straight from the encoder. Shape matters more than size. */
-export const faceEmbeddingsSchema = z
-  .array(z.array(z.number().finite()).min(8, "A captured face is too small to store"))
-  .min(1, "No face samples were captured")
-  .max(12, "Too many samples in one registration");
-
-/** Cap on the serialized samples, so a request body cannot be arbitrarily large. */
-export const FACE_SAMPLES_BYTE_LIMIT = 400_000;
-
+/**
+ * The consent tick is not decoration: enrollment refuses to write a template without it. Nothing
+ * else about a registration arrives from the browser — the frames do, and the server decides what
+ * they mean.
+ */
 export const faceEnrollmentSchema = z.object({
   employeeId: uuid("Choose an employee"),
-  // The consent box is not decoration: enrollment refuses to write a template without it ticked.
   consentConfirmed: z.enum(["true", "on"]),
-  modelId: z.string().trim().min(1, "The recognition model did not identify itself").max(80),
-  modelVersion: z
-    .string()
-    .trim()
-    .min(1, "The recognition model did not report a version")
-    .max(80),
-  embeddingDim: z.coerce.number().int().min(8).max(4096),
-  samplesJson: z
-    .string()
-    .trim()
-    .max(FACE_SAMPLES_BYTE_LIMIT, "The captured samples are too large to accept"),
 });
 
 /** Kept apart from `settingsSchema` so the company form never has to carry these fields. */
@@ -423,7 +407,13 @@ export const faceSettingsSchema = z.object({
     .min(0, "Ambiguity margin cannot be negative")
     .max(0.5, "An ambiguity margin above 0.5 rejects every match"),
   faceMaxImageSize: z.coerce.number().int().min(160).max(1920),
-  faceFrameIntervalMs: z.coerce.number().int().min(250).max(10_000),
+  // 500 ms is the scanner equivalent of the frame ceiling in `face-capture.ts`: 120 answers a minute
+  // per session. Allowing a faster interval would only let a company configure refused frames.
+  faceFrameIntervalMs: z.coerce
+    .number()
+    .int()
+    .min(500, "The server answers at most 120 frames a minute, so 500 ms is as fast as it can go")
+    .max(10_000),
 });
 
 export type FaceSettingsInput = z.output<typeof faceSettingsSchema>;

@@ -21,22 +21,23 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { LoadingState } from "@/components/ui/states";
 import { EngineNotice } from "@/components/face/engine-notice";
-import { loadFaceEngine, type EngineStatus, type FaceEngine } from "@/components/face/face-engine";
+import { countFaces, enrollFrames, useFaceStatus } from "@/components/face/face-engine";
 import { CAMERA_COPY, useFaceCamera } from "@/components/face/use-face-camera";
-import { enrollFaceAction, type FaceFormState } from "@/server/actions/faces";
+import type { EnrollmentOutcome } from "@/lib/face-types";
 
 const TARGET_SAMPLES = 6;
 const MIN_SAMPLES = 3;
-/** Frames are resized to this before analysis; the engine never sees more pixels than it needs. */
+/** Frames are resized to this longest edge before analysis and before upload. */
 const CAPTURE_WIDTH = 480;
 
 /** Quality here means "is this frame usable as a template", never "is this a live person". */
 type SampleQuality = { luminance: number; contrast: number; width: number; height: number };
 
 type Sample = {
-  /** Held in memory for this review only: never uploaded, never logged, gone when the page closes. */
-  frame: ImageData;
-  embedding: number[];
+  /** Held in memory for this review only, and dropped when the page closes. */
+  pixels: ImageData;
+  /** The same frame as the server receives it: enrollment is built from these, not from the pixels. */
+  jpeg: Blob;
   quality: SampleQuality;
 };
 
@@ -62,21 +63,18 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
   const router = useRouter();
   const [step, setStep] = useState(1);
   const [employee, setEmployee] = useState<Hit | null>(preselected);
-  const [engine, setEngine] = useState<EngineStatus | null>(null);
+  const { status: engine, problem: statusProblem } = useFaceStatus();
   const [samples, setSamples] = useState<Sample[]>([]);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
-  const [saving, setSaving] = useState<FaceFormState | null>(null);
+  const [saving, setSaving] = useState<EnrollmentOutcome | null>(null);
   const [pending, startTransition] = useTransition();
 
   const { status: camera, videoRef, start, stopScanning, grabFrame } = useFaceCamera();
   const capturingRef = useRef(false);
+  const savingRef = useRef(false);
 
-  useEffect(() => {
-    void loadFaceEngine().then(setEngine);
-  }, []);
-
-  const engineReady = engine?.kind === "ready";
+  const engineReady = engine?.state === "ready";
 
   /** Real measurements from the frame: enough light, enough range, face-sized subject. */
   const analyse = useCallback((frame: ImageData): SampleQuality => {
@@ -101,93 +99,109 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
     };
   }, []);
 
-  const captureOne = useCallback(
-    async (activeEngine: FaceEngine) => {
-      const frame = grabFrame(CAPTURE_WIDTH);
-      if (!frame) {
-        setCaptureError("The camera has not produced a frame yet. Wait a moment and try again.");
-        return;
-      }
+  /**
+   * One frame, checked before it is kept.
+   *
+   * The face count is the server's answer — the same detector that will later decide who is at work
+   * — and the lighting figures are measured here, because they describe the picture the
+   * administrator is looking at rather than the geometry of a face. The frame itself is held only as
+   * a thumbnail and a JPEG until Save; nothing is stored until the consent box has been ticked.
+   */
+  const captureOne = useCallback(async () => {
+    const frame = await grabFrame(CAPTURE_WIDTH);
+    if (!frame) {
+      setCaptureError("The camera has not produced a frame yet. Wait a moment and try again.");
+      return;
+    }
 
-      const faces = await activeEngine.countFaces(frame);
-      if (faces === 0) {
-        setCaptureError("No face was found in this frame. Sit facing the camera, in even light.");
-        return;
-      }
-      if (faces > 1) {
-        setCaptureError("More than one face was in frame. Only the employee being registered should be there.");
-        return;
-      }
-
-      const quality = analyse(frame);
-      if (quality.luminance < 40 || quality.luminance > 225) {
-        setCaptureError(
-          quality.luminance < 40
-            ? "This frame is too dark to store as a template. Add light and try again."
-            : "This frame is over-lit or back-lit. Try again with the light in front of the face.",
-        );
-        return;
-      }
-      if (quality.contrast < 20) {
-        setCaptureError("This frame has almost no contrast — check the lens is clean and uncovered.");
-        return;
-      }
-
-      const embedding = await activeEngine.embed(frame);
-      if (embedding.length !== activeEngine.identity.embeddingDim) {
-        setCaptureError(
-          `The engine returned ${embedding.length} values but reports itself as ${activeEngine.identity.embeddingDim}-detailed. Nothing was stored.`,
-        );
-        return;
-      }
-
-      setCaptureError(null);
-      setSamples((current) =>
-        current.length >= TARGET_SAMPLES
-          ? current
-          : [...current, { frame, embedding: Array.from(embedding), quality }],
+    let faces: number;
+    try {
+      faces = await countFaces(frame.jpeg);
+    } catch (error) {
+      setCaptureError(
+        error instanceof Error && error.message !== ""
+          ? error.message
+          : "The portal could not check this frame. Nothing was captured.",
       );
-    },
-    [analyse, grabFrame],
-  );
+      return;
+    }
+
+    if (faces === 0) {
+      setCaptureError("No face was found in this frame. Sit facing the camera, in even light.");
+      return;
+    }
+    if (faces > 1) {
+      setCaptureError("More than one face was in frame. Only the employee being registered should be there.");
+      return;
+    }
+
+    const quality = analyse(frame.pixels);
+    if (quality.luminance < 40 || quality.luminance > 225) {
+      setCaptureError(
+        quality.luminance < 40
+          ? "This frame is too dark to store as a template. Add light and try again."
+          : "This frame is over-lit or back-lit. Try again with the light in front of the face.",
+      );
+      return;
+    }
+    if (quality.contrast < 20) {
+      setCaptureError("This frame has almost no contrast — check the lens is clean and uncovered.");
+      return;
+    }
+
+    setCaptureError(null);
+    setSamples((current) =>
+      current.length >= TARGET_SAMPLES ? current : [...current, { ...frame, quality }],
+    );
+  }, [analyse, grabFrame]);
 
   /**
    * A bounded burst: one pass per slot, spaced so the employee can blink and shift slightly. The
    * list itself decides whether a frame still fits, so a burst can never overrun the target.
    */
   const captureBurst = useCallback(async () => {
-    if (engine?.kind !== "ready" || capturingRef.current) return;
+    if (!engineReady || camera !== "live" || capturingRef.current) return;
     capturingRef.current = true;
     setCaptureError(null);
 
     try {
       for (let index = 0; index < TARGET_SAMPLES; index += 1) {
-        await captureOne(engine.engine);
+        await captureOne();
         await new Promise((resolve) => window.setTimeout(resolve, 900));
       }
     } finally {
       capturingRef.current = false;
     }
-  }, [captureOne, engine]);
+  }, [camera, captureOne, engineReady]);
 
+  /**
+   * Sends the captured frames and lets the server build the template. What comes back is a count and
+   * a model stamp, never the numbers themselves: an embedding that travelled through the browser on
+   * its way to the database would be a biometric the administrator could have edited.
+   */
   const save = () => {
-    if (!employee || samples.length < MIN_SAMPLES || engine?.kind !== "ready") return;
+    if (!employee || samples.length < MIN_SAMPLES || !engineReady || savingRef.current) return;
 
+    savingRef.current = true;
     startTransition(async () => {
-      const data = new FormData();
-      data.set("employeeId", employee.id);
-      data.set("consentConfirmed", "true");
-      data.set("modelId", engine.engine.identity.modelId);
-      data.set("modelVersion", engine.engine.identity.modelVersion);
-      data.set("embeddingDim", String(engine.engine.identity.embeddingDim));
-      data.set("samplesJson", JSON.stringify(samples.map((sample) => sample.embedding)));
-
-      const result = await enrollFaceAction({ ok: false }, data);
-      setSaving(result);
-      if (result.ok) {
-        // The thumbnails and embeddings live only in this component; leaving drops them with it.
-        stopScanning();
-        router.push("/dashboard/face-scanner/faces?saved=1");
+      try {
+        const result = await enrollFrames(
+          employee.id,
+          samples.map((sample) => sample.jpeg),
+        );
+        setSaving(result);
+        if (result.ok) {
+          // The thumbnails live only in this component; leaving drops them with it.
+          stopScanning();
+          router.push("/dashboard/face-scanner/faces?saved=1");
+        }
+      } catch {
+        setSaving({
+          ok: false,
+          message: "The portal could not be reached to save this registration. Nothing was stored.",
+        });
+      } finally {
+        savingRef.current = false;
       }
     });
   };
@@ -286,7 +300,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
             </p>
           </div>
 
-          {!engineReady ? <EngineNotice enabled engine={engine} /> : null}
+          {!engineReady ? <EngineNotice enabled status={engine} problem={statusProblem} /> : null}
         </div>
       ) : null}
 
@@ -302,7 +316,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
               {engineReady ? (
                 <><RefreshCw className="size-4" aria-hidden />Capture samples</>
               ) : (
-                <><ShieldQuestion className="size-4" aria-hidden />Engine not connected</>
+                <><ShieldQuestion className="size-4" aria-hidden />Engine is not ready</>
               )}
             </Button>
             {samples.length > 0 ? (
@@ -322,7 +336,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
             </p>
           ) : null}
 
-          {!engineReady ? <EngineNotice enabled engine={engine} /> : null}
+          {!engineReady ? <EngineNotice enabled status={engine} problem={statusProblem} /> : null}
 
           <SampleStrip samples={samples} />
         </div>
@@ -332,15 +346,16 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
         <div className="flex flex-col gap-4">
           <p className="text-sm leading-relaxed text-ink">
             These {samples.length} frames are what the registration would be built from. Review them
-            before saving: what is kept afterwards is the numbers below, not the pictures, and the
-            pictures are discarded the moment this page is left.
+            before saving: on save they are sent to this portal&rsquo;s own server, which measures
+            each face in them and keeps only the numbers it derives. The pictures are not stored, and
+            this page drops them the moment it is left.
           </p>
           <SampleStrip samples={samples} />
           <ul className="flex flex-col gap-1.5 rounded-[8px] bg-canvas px-3.5 py-3 text-xs text-ink-soft">
             {samples.map((sample, index) => (
               <li className="numeric flex flex-wrap gap-x-4" key={index}>
                 <span>sample {index + 1}</span>
-                <span>{sample.embedding.length} values</span>
+                <span>{Math.round(sample.jpeg.size / 1024)} KB sent</span>
                 <span>brightness {sample.quality.luminance}</span>
                 <span>contrast {sample.quality.contrast}</span>
                 <span>
@@ -380,10 +395,10 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
           </label>
 
           <p className="text-xs leading-relaxed text-ink-soft">
-            {samples.length} sample{samples.length === 1 ? "" : "s"}, each{" "}
-            {samples[0]?.embedding.length ?? 0} values, from{" "}
-            {engine?.kind === "ready" ? engine.engine.identity.modelId : "no engine"}. Saving
-            replaces any template already on file for this employee.
+            {samples.length} sample{samples.length === 1 ? "" : "s"}. Each is measured on this
+            portal&rsquo;s server by <span className="numeric">{engine?.modelId ?? "no engine"}</span>{" "}
+            into {engine?.embeddingDimensions ?? 0} numbers, and those numbers are what is sealed and
+            stored. Saving replaces any template already on file for this employee.
           </p>
 
           {saving && !saving.ok ? (
@@ -578,7 +593,7 @@ function SampleStrip({ samples }: { samples: Sample[] }) {
     <ul className="flex flex-wrap gap-2.5">
       {samples.map((sample, index) => (
         <li key={index} className="flex flex-col gap-1">
-          <FrameThumb frame={sample.frame} index={index} />
+          <FrameThumb frame={sample.pixels} index={index} />
           <span className="numeric text-center text-[10px] text-ink-faint">
             {sample.quality.luminance}
           </span>
@@ -589,9 +604,10 @@ function SampleStrip({ samples }: { samples: Sample[] }) {
 }
 
 /**
- * Painted into a canvas rather than an `<img>`: there is no URL for these pixels and there should
- * never be one. Encoding a JPEG to show it back would create a copy of a face photograph with no
- * purpose, so the frame is drawn once, at the size it was read at, and left in memory.
+ * Painted into a canvas rather than an `<img>`: there is no object URL for these pixels and there
+ * should not be one, because a URL is something a browser can cache, share and keep after this page
+ * is gone. The JPEG that goes to the enrollment endpoint is the same frame; the thumbnail is only
+ * what the administrator reviews before pressing save.
  */
 function FrameThumb({ frame, index }: { frame: ImageData; index: number }) {
   const ref = useRef<HTMLCanvasElement | null>(null);

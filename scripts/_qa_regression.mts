@@ -28,6 +28,8 @@ const suites = process.env.QA_SUITES
       "_test_departments_settings",
       "_test_deletions",
       "_test_face_flow",
+      "_test_face_pipeline",
+      "_test_face_http",
       "_qa_public_pages",
       "_qa_admin_screens",
       "_qa_phase4_docs",

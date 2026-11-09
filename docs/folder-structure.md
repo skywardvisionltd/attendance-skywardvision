@@ -22,6 +22,14 @@
 │   ├── _test_face_flow.mts   72 checks on the face module with arithmetic fixtures and a self-
 │   │                         removing employee: sealing, shape rules, thresholds, tickets,
 │   │                         enrollment states, face-sourced attendance, registration deletion
+│   ├── _test_face_pipeline.mts  real inference, in process: both ONNX sessions loaded, the tensor
+│   │                         metadata read off the files, detection → alignment → embedding over
+│   │                         synthetic portraits, and the negatives a detector has to earn
+│   ├── _test_face_http.mts   the four /api/face routes over HTTP against `next start`: anonymous
+│   │                         and forged-cookie refusal, readiness, enrollment from pixels, a match
+│   │                         that writes no attendance row, and a burst the rate limit must stop
+│   ├── _face_fixtures.mts    the shared synthetic portraits: PNG sources → JPEG frames, a
+│   │                         two-person composite, a blank, and the aligned crops worth looking at
 │   ├── _qa_public_pages.mts  Phase 4 HTTP suite: the three share surfaces
 │   ├── _qa_admin_screens.mts Phase 4 HTTP suite: the admin share screens
 │   ├── _qa_phase4_docs.mts   Phase 4: unpacks the four PDFs and reads their text
@@ -32,7 +40,7 @@
 │   ├── _qa_click_through.mts Phase 4: the same flows driven through the real DOM over CDP
 │   ├── _qa_owner_pass.mts    destructive controls driven in the browser and cancelled: every
 │   │                         delete dialog, the reset card, the charts, the gate and the 404
-│   ├── _qa_regression.mts    Phase 4: the fourteen non-browser suites in order, one child process each
+│   ├── _qa_regression.mts    Phase 4: the sixteen non-browser suites in order, one child process each
 │   ├── _measure_cold.mts     Phase 4: one cold and one warm request per surface, for deployment §7
 │   ├── _qa_state.ts          shared capture / restore of the live public state for the browser suites
 │   ├── _backup_db.mts        `npm run db:backup`: row counts of every table into .qa/backups/
@@ -52,7 +60,13 @@
     │   ├── icon.svg          browser tab icon (the supplied mark)
     │   ├── api/
     │   │   ├── employees/[id]/qr/route.ts   the credential QR as an image, admin session required
-    │   │   └── employees/search/route.ts    name/code lookup for the scanner, admin session required
+    │   │   ├── employees/search/route.ts    name/code lookup for the scanner, admin session required
+    │   │   ├── face/status/route.ts         what the server's engine can do, for an admin session only
+    │   │   ├── face/scan/route.ts           one frame in, one decision + sealed ticket out
+    │   │   ├── face/enroll/route.ts         the frames a registration is made of, decoded and
+    │   │   │                                embedded server-side; the browser never picks a template
+    │   │   └── face/detect/route.ts         the live preview count, before a person commits to enrolling
+    │   │                                    all four drain the upload, then answer 401 to a stranger
     │   ├── p/[token]/
     │   │   ├── page.tsx                     the unlisted profile
     │   │   ├── attendance/page.tsx          approved aggregate summary
@@ -95,8 +109,8 @@
     │   ├── scanner/          qr-scanner (jsqr + camera) · manual-search · scan-confirmation
     │   ├── face/             face-scanner (the recognition loop + approval) · face-confirmation ·
     │   │                     use-face-camera (getUserMedia, mirror, downscale) ·
-    │   │                     face-engine (the seam that reports which model files are absent; it
-    │   │                     downloads nothing) · engine-notice · face-enrollment (five steps) ·
+    │   │                     face-engine (the browser's half: poll /api/face/status, hand a JPEG to
+    │   │                     scan/enroll/detect — no model, no inference, no embedding in sight) · engine-notice · face-enrollment (five steps) ·
     │   │                     face-settings-form · face-filters · face-registration-actions (row menu
     │   │                     + the password-confirmed delete) · face-registration-card ·
     │   │                     face-status
@@ -125,8 +139,10 @@
     │   ├── share-secret.ts   the same shape for share links, under its own key
     │   ├── face-secret.ts    AES-256-GCM seal / open for face templates, under FACE_TEMPLATE_KEY
     │   ├── face-ticket.ts    the HKDF-derived sibling key that signs a 90-second match ticket
-    │   ├── face-models.ts    the two authorised model paths the browser probes for — names only,
-    │   │                     no URLs and no download step
+    │   ├── face-models.ts    the two authorised model paths the server opens — names only, no URLs
+    │   │                     and no download step — plus the model stamp a registration carries
+    │   ├── face-types.ts     the shapes both halves share: runtime states, recognition outcomes,
+    │   │                     enrollment results, the geometry of a decoded frame
     │   ├── attendance-source.ts  qr / manual / face, and the label each one reads on screen
     │   ├── share-access.ts   the `sv_share` grant cookie a passed password sets
     │   ├── public-url.ts     APP_URL plus the /p, /directory and /employee/<slug> path builders
@@ -156,6 +172,18 @@
         ├── faces.ts          the biometric write path: open a registration slot with the consent
         │                     stamp, seal and store the samples, mark an attempt failed, disable
         │                     without destroying — one statement each; deleting is deletion.ts's job
+        ├── face-runtime.ts   loads both ONNX sessions once, behind a single-flight promise, and calls
+        │                     the engine ready only after a real inference smoke test — files
+        │                     present is not readiness, and the report never names a path or package
+        ├── face-pipeline.ts  the two models, used the way each one actually asks to be used: YuNet
+        │                     detection on a 640×640 BGR tensor with per-head output validation and
+        │                     global NMS, landmark → 112×112 affine alignment, SFace embedding on
+        │                     raw RGB, L2-normalised
+        ├── face-frame.ts     JPEG/PNG decode to RGBA, the colour-order and resize rules both models
+        │                     depend on, and the bilinear warp the alignment runs through
+        ├── face-capture.ts   one attempt end to end: settings, the per-instance frame limit, decode,
+        │                     detect, embed, gallery read, decision, log row — and no attendance write
+        │                     anywhere in it, because approval is a separate call
         ├── face-templates.ts encode → seal → open → decode, and the live gallery a match reads
         ├── face-match.ts     cosine similarity, the threshold and the ambiguity margin, with no DB
         │                     or crypto in sight so the rules can be argued with on their own

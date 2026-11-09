@@ -240,7 +240,9 @@ reported before anything was built rather than papered over:
 
 The owner then chose the architecture — inference in the browser, in this same app, so a camera frame
 never leaves the device — and the scope for this pass: *"Schema + pages now"*, accepting a visibly
-"engine not connected" state until authorized weights arrive.
+"engine not connected" state until authorized weights arrive. **That architecture was superseded later
+the same day**, when the owner supplied the two weights and asked for the runtime to be made to work;
+see the next section, which is the current state.
 
 What that produced, all of it live against the real branch and none of it simulated:
 
@@ -299,6 +301,91 @@ evidence captured for the cause. `_qa_owner_pass` exercises no face control, and
 a model exists, so the password gate in front of the face delete has never been driven in a browser.
 `removeFaceRegistration()` was moved from `faces.ts` into `deletion.ts` while keeping it one statement,
 so the rule that destructive SQL lives in one file is true without an exception written beside it.
+
+### Face recognition module — the runtime switched on · done
+
+The owner placed the two weights at `public/models/face_detection.onnx` and
+`public/models/face_embedding.onnx` and asked for the module to be made genuinely functional, in
+thirteen sections. The screen then read *"Model files found, runtime not installed"*, and §1 of that
+brief was right to say the missing package was not necessarily the whole problem: it wasn't. That
+message was a constant in `src/components/face/face-engine.ts`, the browser seam, which checked for
+`onnxruntime-web` in `package.json`, found none, and stopped. There was no server-side path to fall
+back to either — nothing in the repository could run a model at all.
+
+**What was built, on the owner's stated preference for server-side recognition:**
+
+- `onnxruntime-node@1.31.1`, installed from npm — official, no third-party face service, no weights
+  fetched by anything in this repo.
+- `src/server/face-runtime.ts` loads both sessions once behind a single-flight promise and reuses
+  them; readiness is defined as a real inference smoke test, not as two files on disk, and the report
+  it hands the client names states rather than paths or packages.
+- `src/server/face-pipeline.ts` + `src/server/face-frame.ts` do the actual work, with the formats read
+  off the files rather than assumed: YuNet takes a `[1,3,640,640]` NCHW tensor of raw **BGR** 0–255 and
+  returns twelve `cls/obj/bbox/kps` heads at three strides whose dynamic lengths are validated on
+  every run (score is `sqrt(cls·obj)`, global NMS at 0.3), while SFace takes `[1,3,112,112]` raw
+  **RGB** 0–255 with its normalisation already folded into the export and returns a 128-d `fc1` vector.
+  Landmarks are mapped onto the ArcFace 112×112 canonical box by a closed-form similarity transform
+  and sampled with a bilinear warp. The two models are never fed the same tensor.
+- Four routes, `src/app/api/face/{status,scan,enroll,detect}/route.ts`, each answering 401 JSON for a
+  non-admin after draining the upload, each `no-store`, and `src/server/face-capture.ts` orchestrating
+  one attempt: settings → frame limit → decode → detect → embed → gallery → decision → log row. No
+  attendance write exists anywhere in it.
+- The client was rewired, not redesigned: `face-engine.ts` became the browser's thin half (poll
+  status, POST a JPEG), the scanner and the five-step registration send frames to the server, and the
+  stored templates never cross back. CHECK-IN / CHECK-OUT tabs, the approval dialog, admin auth, the
+  existing tables, UTC storage with Asia/Karachi display and the QR and manual fallbacks are all as
+  they were — §12's scope was respected, and nothing outside the face module changed except
+  `next.config.ts`, `tsconfig.json`, `.gitignore` and the QA runner.
+- Status states are meaningful now: `loading`, `ready`, `models-missing`, `package-missing` and
+  `failed` are reported from what the server actually did, and "Recognition Engine Ready" appears only
+  after both sessions loaded and one frame passed through them.
+
+**Two deviations, stated rather than smoothed over.** §3 asked for `export const runtime = "nodejs"`
+on the recognition routes. This Next version has Cache Components enabled and its own documentation
+says that configuration "uses the default Node.js runtime and does not support the `runtime` route
+segment config" (`node_modules/next/dist/docs/01-app/03-api-reference/03-file-conventions/02-route-
+segment-config/runtime.md`), so adding it would break the build for no gain — Node.js is already what
+runs. The second is `public/models/*.onnx` in `.gitignore` (plus `/vibe_images/`, the QA portraits):
+biometric weights do not belong in a git host, and the owner's rule is that the reviewed weights are
+the ones that run. The cost is that a deployment built from the repository alone gets no models and
+will report the engine as not ready, which is §7 of `docs/face-recognition.md` and a decision the owner
+has to make before production, not something to be solved by committing the weights.
+
+**Two real defects the HTTP suite found, both fixed.** A 401 written while the request body was still
+in flight resets the socket, so a browser reporting an anonymous or expired-session upload saw "the
+portal could not be reached" rather than the refusal — all three POST routes now read the upload
+before answering. And `RECOGNITIONS_PER_MINUTE = 30` starved a scanner on the default 900 ms interval;
+the ceiling is now 120, and the Settings floor for the check interval moved from 250 ms to 500 ms in
+`validation.ts` and the form together, because 500 ms is exactly 120 frames a minute — the fastest
+interval the portal now allows is the fastest one the server can actually answer, so no company can
+configure a scanner that spends half its frames being refused.
+
+**What was actually run.** `npm run typecheck` 0 errors and `npm run lint` silent. `npm run build`
+exit 0, with the four face routes landing as `ƒ` (dynamic). `scripts/_test_face_pipeline.mts` — every
+check in it is against a loaded session: tensor names and shapes read from the files, a detected face
+in each portrait, the aligned crops written to `.qa/face-fixtures/` for inspection, embeddings of the
+same person close and of two different people far apart, and the negatives (flat frame → no
+detections, two people → two, undecodable bytes → an error). `scripts/_test_face_flow.mts` still
+passes unchanged, which is the point: the sealing, ticket, matcher, lifecycle and delete behaviour
+survived the architecture swap. `scripts/_test_face_http.mts` drives the routes over HTTP and covers
+anonymous and forged-cookie refusal on all four with no registration left behind, status reaching
+`ready`, a template derived from the pixels rather than from the caller's claim, the enrollment
+refusals (one frame, thirteen frames, blank frames, two people, unknown employee, no consent, bytes
+that are not an image), a match whose ticket opens back to the right person while `count(*)` on
+`attendance_sessions` for that employee stays at zero, a second person not matched, and a 24-wide
+burst the rate limit refused after 100 accepted frames. `node scripts/_qa_regression.mts`: **16 suites
+run, 16 passed**, against the live branch on the fresh build.
+
+**What is not proven, and is not claimed.** No real camera and no real employee: the frames are
+rendered portraits, so nothing here measures accuracy, false-accept or false-reject rates, and the
+0.45 / 0.06 thresholds are still uncalibrated. Vercel was not touched — §10 of the brief asked for an
+honest compatibility assessment, and the honest answer is that a persistent Node process works, this
+project's `next start` was measured, and a serverless deployment carrying a 9.9 MB model per cold start
+is an open question the git-ignored weights make more urgent, not less. The four browser suites were
+re-run against that same build after this section was first written — viewports, accessibility,
+click-through and the owner pass, each on its own, all green — and no browser suite drives a face
+dialog.
+The provenance table in `docs/face-recognition.md` §3 is still the owner's to complete.
 
 ### Phase 5 — not planned
 

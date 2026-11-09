@@ -96,15 +96,18 @@ be cached. Synchronous IO such as `new Date()` during prerender fails the build 
 Read `docs/face-recognition.md` before changing anything in this area; it owns the architecture, the
 limits and the hardware test matrix.
 
-- Inference runs in the administrator's browser. No server-side face pipeline, no Python process, no
-  hosted vision service, no paid recognition API.
+- Inference runs server-side, in the portal's own Node.js process: `src/server/face-runtime.ts` loads
+  both weights once through `onnxruntime-node` and `src/server/face-pipeline.ts` does the detection,
+  alignment and embedding. The browser captures a frame and POSTs it to `/api/face/*`; it never loads
+  a model, never runs inference and never sees a stored template. No Python process, no hosted vision
+  service, no paid recognition API, no third-party face SaaS.
 - **Model supply is the owner's decision.** The two `.onnx` files must be exported by the owner from
   their own authorised local InsightFace checkout and placed at the paths `src/lib/face-models.ts`
-  names. There is no automated download step in this repository — no script, build hook, postinstall
-  or runtime fetch obtains a model — and there must not be one. Do not add a mirror, a committed copy
-  of the weights, or a link to any third-party model repository, in code, in the UI or in docs. Do not
-  add `onnxruntime-web` or any other inference dependency to `package.json` without the owner
-  authorising it: the engine seam is meant to report a missing capability, not to paper over it.
+  names (`public/models/`). They are git-ignored: no script, build hook, postinstall or runtime fetch
+  obtains a model, and there must not be one. Do not add a mirror, a committed copy of the weights, or
+  a link to any third-party model repository, in code, in the UI or in docs. `onnxruntime-node` is the
+  inference dependency the owner authorised on 2026-11-09; do not add a second one — in particular do
+  not reintroduce `onnxruntime-web` or a browser WASM path — without the owner authorising it.
 - Never substitute a different architecture or a smaller model because the authorised one is absent.
 - Embeddings and templates never leave the server process: not in a client payload, not in a public
   page, not in an export, not in a log line. Raw camera frames are never stored or logged.

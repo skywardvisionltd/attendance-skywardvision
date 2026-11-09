@@ -1,10 +1,11 @@
 # Face recognition module
 
-**Status: built, wired, and not yet able to recognise anyone.** Everything that does not need a
-model is finished and tested against the live branch — encrypted template storage, the enrollment
-lifecycle, the matcher, the confirmation-and-approval flow, the Faces management page, the scanner
-page, reporting, and settings. What is missing is the recognition model itself, and this file is the
-record of exactly what has to arrive before that changes.
+**Status: built, wired, and running real inference on this machine.** Both models are in place at
+`public/models/`, `onnxruntime-node` loads them in the portal's own server process, and detection,
+alignment, embedding and matching all execute against those weights — verified by the HTTP and
+pipeline suites below. What is still missing is measurement: no camera in this office has been used,
+no employee has been enrolled, and the thresholds have never been calibrated (§4). Treat the module as
+functional and unmeasured, which is a different thing from broken.
 
 Related: [`architecture.md`](architecture.md) · [`security-guidelines.md`](security-guidelines.md) ·
 [`database-schema.md`](database-schema.md) · [`deployment.md`](deployment.md)
@@ -15,9 +16,13 @@ Related: [`architecture.md`](architecture.md) · [`security-guidelines.md`](secu
 
 | Piece | Where | What it is responsible for |
 | --- | --- | --- |
-| Camera + frame sampling | `src/components/face/use-face-camera.ts` | Opens the lens, mirrors the preview, downscales a frame to `ImageGeometry`-sized `ImageData`. Never sends a frame anywhere. |
-| Engine seam | `src/components/face/face-engine.ts` | The only place that would talk to an inference runtime. Today it checks whether the model files exist and stops there. |
-| Template store | `src/lib/face-secret.ts`, `src/server/face-templates.ts` | AES-256-GCM sealing of the embeddings at rest, and the shape rules a browser-submitted template must survive before it is written. |
+| Camera + frame sampling | `src/components/face/use-face-camera.ts` | Opens the lens, mirrors the preview, downscales a frame to the configured maximum and encodes it as JPEG. It does not detect, embed or compare anything. |
+| Scanner loop | `src/components/face/face-scanner.tsx` | Sends one frame at a time to `/api/face/scan` on the configured interval, shows what came back, and holds the approval dialog. |
+| Frame routes | `src/app/api/face/{scan,enroll,detect,status}/route.ts` | The four POST/GET boundaries. Each one calls `getAdmin()` and answers 401 before touching a model; each drains the upload first, so a refused request does not reset the socket of the tab that sent it. |
+| Inference service | `src/server/face-runtime.ts` | Loads both ONNX sessions once, behind a single-flight promise, and reports readiness as an actual inference smoke test rather than as "the file was found". |
+| Detection + alignment + embedding | `src/server/face-pipeline.ts`, `src/server/face-frame.ts` | YuNet detection at 640×640 in BGR, landmark-aligned 112×112 crops, SFace embedding in RGB. JPEG decode, colour order and resizing live in `face-frame.ts`. |
+| One recognition attempt | `src/server/face-capture.ts` | The order it happens in: the settings switch, then the per-session frame limit, then decode, both models, the gallery read and the decision. Returns a `RecognitionState`, logs the attempt, and writes no attendance. |
+| Template store | `src/lib/face-secret.ts`, `src/server/face-templates.ts` | AES-256-GCM sealing of the embeddings at rest, and the shape rules a template must survive before it is written. |
 | Matcher | `src/server/face-match.ts` | Cosine similarity, threshold, ambiguity margin. No database, no crypto — the thresholds can be argued about on their own. |
 | Match ticket | `src/lib/face-ticket.ts` | HKDF-derived HMAC, 90-second window. Carries the server's conclusion through the browser without the browser getting to decide what it means. |
 | Enrollment + gallery | `src/server/faces.ts`, `src/server/face-templates.ts` | One registration per employee, `pending → registered`, disable without destroying. The delete is `removeFaceRegistration()` in `src/server/deletion.ts`, with every other act of destruction, and the password is checked before it runs. |
@@ -30,44 +35,55 @@ Two rules hold the design apart from a demo:
   re-opens the ticket under the server's own key and re-checks that the registration is still live.
   A frame that matches nobody writes nothing; a frame that matches somebody writes nothing either,
   until a person agrees.
-- **Nothing biometric crosses to the client.** An embedding is read on the server, compared on the
-  server, and discarded. The browser receives a name, a photo URL that was already on the roster, a
-  similarity figure and an opaque ticket. `/api/employees/search` returns roster fields only.
+- **Nothing biometric crosses to the client.** An embedding is produced on the server, compared on
+  the server, and discarded. The browser receives a name, a photo URL that was already on the roster,
+  a similarity figure and an opaque ticket. `/api/employees/search` returns roster fields only.
 
 ## 2. Where the inference runs, and why that matters
 
-Frames are processed in the administrator's browser. There is no server-side face pipeline, no
-Python process, and no call to any hosted recognition service.
+Frames are processed in the portal's own server process: the browser captures, encodes and POSTs a
+JPEG, and `onnxruntime-node` runs both models behind it. There is no Python process, no hosted
+recognition service, and no second vision service to keep alive — the ONNX sessions live inside the
+same Node.js process that serves the routes. There is also no browser inference: no WASM runtime, no
+model download into the tab, and no gallery copy on the device.
 
-That decision is what keeps the module deployable at all: InsightFace is a Python library, and
-Vercel's serverless runtime does not run Python inference against a multi-hundred-megabyte model.
-It also means a camera frame leaves the device only as an embedding built on that device — which is
-the privacy property the QR portal never had, because a QR scan carries no biometric at all.
+That choice trades one set of problems for another, and both sets are worth stating.
 
-The cost of that choice: recognition quality depends on the machine holding the phone, and the
-gallery comparison still needs every template on the server, so a recognition request is one read of
-the whole gallery. That request is rate-limited and admin-only; the limit is per server instance, so
-it is a brake on a runaway scanner tab rather than a firewall.
+- **What it bought.** The compute no longer depends on the phone held up to the scanner, the model is
+  loaded once for the whole company instead of once per device, and the gallery never has to be
+  shipped anywhere. The same code path serves a laptop and a phone; what still varies between them is
+  the lens, the lighting and the distance.
+- **What it costs.** Every scan puts a camera frame on the wire to the server. That is the opposite of
+  the earlier browser-only plan, so the honest description of the data flow is: a JPEG leaves the
+  scanner device, is decoded and embedded in the server process, and is then dropped — it is never
+  written to the database, never stored as a file, and never logged. Frames must therefore travel only
+  over the same authenticated, HTTPS origin the rest of the portal uses, and the four routes refuse an
+  anonymous caller before decoding anything.
+- **The gallery comparison still needs every template.** One attempt is one read of the whole gallery,
+  now on the server side of the request. That read is admin-only and rate-limited
+  (`RECOGNITIONS_PER_MINUTE` in `src/server/face-capture.ts`), and the limit is per server instance, so
+  it is a brake on a runaway scanner tab rather than a firewall.
+- **Inference now happens on the machine that answers HTTP.** Sessions are loaded once and reused; a
+  cold process pays the load cost on its first frame. The frame-size and enrollment-frame caps exist to
+  bound that, and scaling face traffic means scaling the process, not the clients.
 
-## 3. What has to arrive before recognition works
+## 3. What the module runs on
 
-The module needs two ONNX model files and one inference runtime. They are the owner's to supply.
-
-| Required input | Exact path it must land at | Supplied by |
+| Input | Exact path / package | Status |
 | --- | --- | --- |
-| Face **detection** model, exported to ONNX | `public/models/face_detection.onnx` | The owner, from their own authorised local InsightFace checkout |
-| Face **recognition / embedding** model, exported to ONNX | `public/models/face_embedding.onnx` | The owner, from their own authorised local InsightFace checkout |
-| ONNX inference runtime for the browser | an `onnxruntime-web` dependency in `package.json` | The owner's authorised package-manager decision |
+| Face **detection** model, exported to ONNX | `public/models/face_detection.onnx` | Supplied by the owner from their own authorised local InsightFace checkout; present on this machine. |
+| Face **recognition / embedding** model, exported to ONNX | `public/models/face_embedding.onnx` | As above. |
+| ONNX inference runtime | `onnxruntime-node` (server-only) | Installed, with `serverExternalPackages` set so Next does not bundle the native binary. |
 
-The file names above are what `src/lib/face-models.ts` lists and what the browser probes with a
-same-origin `HEAD`. Renaming a file means editing that list, not restarting anything.
+The file names above are what `src/lib/face-models.ts` lists. Renaming a file means editing that list.
+Neither `.onnx` file is committed to this repository: `public/models/*.onnx` is git-ignored, so the
+weights have to be placed on each deployment by the owner (§7).
 
 ### Model supply policy — this is the authoritative version
 
 - **There is no automated download step, anywhere in this repository.** No script, no build hook, no
-  postinstall, no runtime `fetch` and no server-side retrieval obtains a model. The only network call
-  the engine seam makes is a `HEAD` against the two same-origin paths above, to find out whether the
-  owner has placed them there.
+  postinstall and no runtime `fetch` obtains a model. The server opens the two files at the paths
+  above when it needs them and reports what it found — or did not find — as it is.
 - **No mirror, no copy, and no third-party repository of weights is linked from this project** — not
   from this file, not from code comments, not from the UI. The scanner's notice names our own two
   target paths and nothing else, on purpose: the moment a portal offers a place to download
@@ -76,25 +92,30 @@ same-origin `HEAD`. Renaming a file means editing that list, not restarting anyt
   that the weights in production are the weights that were reviewed, under the licence that was
   accepted. Nothing in this repository may substitute a different architecture, a smaller model of
   the same name, or a re-hosted file.
-- **Adding `onnxruntime-web` is a dependency decision, not an implementation detail.** It is listed
-  here and deliberately not installed. The engine seam reports `runtime-missing` rather than
-  importing a package that is not in `package.json`, because an unapproved dependency should fail as
-  a missing capability, not as a broken build.
-- Once the three inputs exist, the inference module (`face-onnx-engine.ts`) is written against the
-  `FaceEngine` interface in `src/components/face/face-engine.ts` — `countFaces(frame)` and
-  `embed(frame)` — and nothing above that interface has to change.
+- **The inference dependency is `onnxruntime-node`, and it is the only one.** The owner authorised it
+  on 2026-11-09, along with the server-side architecture. Do not add a browser runtime back alongside
+  it: two inference paths means two sets of preprocessing that can disagree, and the client is no
+  longer the place where a match is decided.
+- **The two models do not share an input format and are not treated as if they did.** YuNet takes a
+  640×640 NCHW tensor of raw BGR pixels in 0–255; SFace takes 112×112 NCHW raw RGB in 0–255 with its
+  mean and standard deviation already folded into the export. The tensor names, shapes and output
+  layouts were read out of the actual files rather than assumed, and `src/server/face-pipeline.ts`
+  validates the dynamic output dimensions on every run instead of trusting one fixed shape.
 
-### Provenance record — to be completed by the owner before enabling
+### Provenance record
+
+The weights came from the owner's own InsightFace export. The rows below are the owner's to complete;
+what the code measured on this machine is filled in, what it cannot know is not guessed.
 
 | Field | Detection model | Recognition model |
 | --- | --- | --- |
-| Checkpoint / architecture | _not supplied_ | _not supplied_ |
-| Exported from (commit or checkout) | | |
-| Export date | | |
-| Licence | | |
-| Permission terms reviewed | | |
-| Input size / mean / standard deviation used at export | | |
-| Embedding dimension (must match `embedding_dim` in the DB) | | n/a |
+| Checkpoint / architecture | YuNet face detector, `2023mar` (`face_detection.onnx`) | SFace, int8-quantised, `2021dec` (`face_embedding.onnx`) |
+| Exported from (commit or checkout) | _owner to record_ | _owner to record_ |
+| Export date | _owner to record_ | _owner to record_ |
+| Licence | _owner to record_ | _owner to record_ |
+| Permission terms reviewed | _owner to record_ | _owner to record_ |
+| Input size / mean / standard deviation used at export | 640×640, BGR, 0–255 (measured from the file) | 112×112, RGB, 0–255, normalisation baked in (measured from the file) |
+| Embedding dimension (must match `embedding_dim` in the DB) | n/a | 128 (measured from the output tensor) |
 
 The `model_id` and `model_version` columns on `employee_face_profiles` exist so that this table is
 not the only record: a registration carries the name of whatever produced it, and
@@ -118,6 +139,10 @@ qualifies.
   is real, and none is quoted.
 - **The scanner never guesses.** Two employees within the ambiguity margin produce `ambiguous` and no
   dialog naming either of them. That is a deliberate loss of convenience.
+- **A scan is an upload.** Every frame the scanner sends is POSTed to the server process, decoded,
+  embedded, and then dropped. It is not written to the database, saved as a file, or logged — but for
+  the length of one request it exists outside the device it came from. What protects that path is the
+  same admin session and the same HTTPS origin that protect the rest of the portal, and nothing more.
 - **A registration is only as good as the consent behind it.** The `consent_confirmed_at` column is
   written before any template exists, and enrollment refuses to store a template without it. That is
   the record that the person was told; it is not a signature and not a substitute for a policy.
@@ -138,66 +163,112 @@ the person, their attendance history and any face-sourced day they already earne
 
 ## 6. Test matrix
 
-`scripts/_test_face_flow.mts` (in the `node scripts/_qa_regression.mts` run) covers, against the
-live Neon branch and with a self-removing fixture:
+Three suites, all inside `node scripts/_qa_regression.mts`, all against the live Neon branch.
 
-- sealing round-trip, ciphertext-does-not-contain-plaintext, single-byte tamper, wrong-key refusal;
-- every shape rule a submitted template must pass, including NaN and Infinity;
-- the matcher: below threshold, near miss, clear leader, ambiguity, same-person second sample,
-  empty gallery;
-- the ticket: round trip, tamper, re-target to another employee, unsigned body, expiry window;
-- enrollment: unknown and inactive employees refused, `pending` written with consent and no template,
-  a refused attempt left as `failed` with the reason, restart does not fork the identity, gallery
-  inclusion and exclusion by dimension, disable and re-enable, listing and summary counts;
-- attendance: `source = 'face'` stored, duplicate check-in refused by the unique index, no orphan
-  event written, close-out through the shared path, recent-activity read-back;
-- deletion: template gone, gallery no longer offers it, person and history untouched.
+`scripts/_test_face_flow.mts` is the data-level suite. It needs no model and runs no inference, and
+covers: sealing round-trip, ciphertext-does-not-contain-plaintext, single-byte tamper, wrong-key
+refusal; every shape rule a template must pass, including NaN and Infinity; the matcher in isolation
+(below threshold, near miss, clear leader, ambiguity, same-person second sample, empty gallery); the
+ticket (round trip, tamper, re-target to another employee, unsigned body, expiry window); enrollment
+(unknown and inactive employees refused, `pending` written with consent and no template, a refused
+attempt left as `failed` with the reason, restart does not fork the identity, gallery inclusion and
+exclusion by dimension, disable and re-enable, listing and summary counts); attendance (`source =
+'face'` stored, duplicate check-in refused by the unique index, no orphan event written, close-out
+through the shared path, recent-activity read-back); and deletion (template gone, gallery no longer
+offers it, person and history untouched).
 
-What that file cannot prove — and says so on screen when it finishes — is anything about recognition
-quality. No camera was opened and no model ran. Two of the four browser suites cover these screens as
-screens: `_qa_viewports` measures the scanner, the Faces list and the registration flow at all eight
-widths, `_qa_accessibility` audits the same three at two, and `_qa_security_probes` lists all three
-among its `ADMIN_READS` — an anonymous request and a forged-cookie request to each, with the rendered
-body searched for anything that could only have come from a query. Neither drives a face dialog, and that
-gap is structural rather than a forgotten step: the disable and delete confirmations only appear on a
-`registered` row, and no row can reach that status until a model is supplied. So the password gate in
-front of the face delete — and the wording of its confirmation — is unverified in a browser, while
-`_test_face_flow` verifies the deletion it protects at the data level.
+`scripts/_test_face_pipeline.mts` is the model-level suite. It opens both ONNX sessions for real,
+reads their actual tensor metadata rather than the shapes the code hoped for, and then runs synthetic
+portraits through the whole chain: JPEG decode, the BGR 640×640 detection tensor, per-head output
+validation, score and NMS behaviour, the landmark→112×112 alignment transform, the RGB embedding
+tensor, L2 normalisation, and the cosine result between two frames of the same person against two
+frames of different people. It also asserts the negative cases the detector has to earn — a flat frame
+yields no detections, a two-person frame yields two, and an undecodable buffer is an error rather than
+a zero. The aligned crops it produces are written to `.qa/face-fixtures/` so the geometry can be
+looked at rather than trusted.
+
+`scripts/_test_face_http.mts` is the route-level suite, and the only one that asks the four
+`/api/face/*` endpoints a question the way a tab does. It checks: an anonymous caller and a
+forged-cookie caller are refused on every one of them, with no registration left behind; the status
+reply reports both weights, reaches `ready` through a real smoke test, carries no filesystem path and
+no package name, and is not cacheable; a frame sent while recognition is off is refused before any
+matching; enrollment over HTTP derives its template from the pixels it was sent, stamps it with the
+model that made it, and refuses one frame, no frames, thirteen frames, a two-person frame, an unknown
+employee, missing consent, and bytes that are not an image; a scan of an enrolled person matches and
+returns a ticket that opens back to that person **without writing an attendance row**; a different
+person does not match; and the per-instance rate limit refuses a burst of concurrent frames.
+
+What none of them can prove is recognition quality on this company's faces. The frames are synthetic
+portraits rendered for the harness, not photographs from the scanner device, and no employee has been
+enrolled. Two of the four browser suites cover these screens as screens — `_qa_viewports` measures the
+scanner, the Faces list and the registration flow at all eight widths, `_qa_accessibility` audits the
+same three at two, and `_qa_security_probes` lists all three among its `ADMIN_READS`, searching the
+rendered body for anything that could only have come from a query. None of them drives a face dialog,
+and that gap is structural rather than a forgotten step: the disable and delete confirmations only
+appear on a `registered` row, and no browser suite enrolls — the camera and the models are exercised
+over HTTP instead. So the password gate in front of the face delete, and the wording of its
+confirmation, are unverified in a browser, while `_test_face_flow` verifies the deletion it protects at
+the data level.
 
 The remaining rows of the matrix need hardware:
 
 | Case | Needs |
 | --- | --- |
-| Detection rejects 0 faces and >1 face | model + camera |
-| Match across poses, glasses, lighting | model + enrolled people |
-| Impostor pair (siblings, twins) refused or ambiguous | model + willing employees |
-| Printed-photograph presentation **accepted** (expected) | model, then a decision about policy |
-| Frame never leaves the device | a packet capture against a running scanner |
-| Threshold sweep on the real gallery | model + enrolled people, then §4 stops being true |
+| Detection rejects 0 faces and >1 face on the real camera | camera + lighting at the desk |
+| Match across poses, glasses, lighting | enrolled people |
+| Impostor pair (siblings, twins) refused or ambiguous | willing employees |
+| Printed-photograph presentation **accepted** (expected) | a decision about policy, not a test |
+| Frames are not persisted anywhere | a packet capture and a database read against a running scanner |
+| Threshold sweep on the real gallery | enrolled people, then §4 stops being true |
 
 ## 7. Deployment notes
 
 - Camera access requires a secure context. `localhost` and HTTPS both work; a plain-HTTP LAN
   address will not open the lens, and the scanner says so rather than spinning.
-- The two `.onnx` files are static assets. They are served from the same origin, are not committed to
-  this repository, and count against whatever serves them — on Vercel they are static files rather
-  than function payload, so the serverless bundle limit is not the constraint, but cold-cache download
-  time on a phone is.
-- The client bundle must not carry the runtime either way: `face-engine.ts` keeps the runtime import
-  out of the module graph until it exists in `package.json`, which is why the build succeeds today.
+- The two `.onnx` files are **server-side inputs, not static assets**. Nothing fetches them into the
+  browser; `src/server/face-runtime.ts` opens them from disk. On this machine that is
+  `public/models/`, 0.23 MB for detection and 9.9 MB for the embedding model.
+- They are not committed. `public/models/*.onnx` is git-ignored, because biometric weights have no
+  business in a git host and the owner's rule is that the reviewed weights are the ones that run. The
+  consequence is unavoidable and should be read before a deploy is planned: **a deployment that builds
+  from the repository alone receives no models** and will report the engine as not ready. Whoever
+  deploys this has to place the two files at the same paths on whatever runs the server.
+- `next.config.ts` carries two settings for this module and nothing else about it changed:
+  `serverExternalPackages: ["onnxruntime-node"]`, because the runtime `require`s a platform `.node`
+  binding that a bundle cannot carry, and `outputFileTracingIncludes: { "/api/face/*": […] }`, so a
+  serverless build traces the weights alongside the routes that read them instead of shipping
+  JavaScript that points at an empty directory.
+- There is no `export const runtime = "nodejs"` on the face routes. This Next version has Cache
+  Components enabled and does not support that route segment export; Node.js is already the default
+  runtime for a route handler here, which is what the native module needs. Anyone tempted to add it
+  should check `node_modules/next/dist/docs/` first.
+- **Vercel is not verified.** Everything in §6 ran on this machine, on a persistent Node process.
+  Whether a serverless platform will load a 9.4 MB model per cold start, whether the traced file
+  layout survives its packaging, and what the memory and duration limits do to a burst of frames are
+  questions this repository has not answered, and no claim is made about them. The options that remain
+  honest are a persistent Node host, or an object-storage/attachment step the owner has to approve —
+  not a browser fallback, not a hosted recognition API.
 - `FACE_TEMPLATE_KEY` is a fourth secret, in `.env.local`, git-ignored like the others. Without it
   the module refuses to seal rather than falling back to a weaker key; `npm run face:key` creates one.
   **Rotating it orphans every stored template** — the registrations survive, stop being openable, and
   leave the gallery; the only fix is to re-enroll those people.
-- InsightFace, Python, and any server-side face process are not part of this deployment and nothing in
-  the app expects them.
+- InsightFace and Python are still not part of this deployment. The weights are consumed as ONNX by
+  `onnxruntime-node` inside the portal's own process; nothing in the app shells out to a Python
+  service, and no separate vision container exists or is expected.
 
-## 8. Turning it on
+## 8. Running it on real faces
 
-1. Supply the three inputs in §3 and complete the provenance table.
-2. Add the runtime dependency and write `face-onnx-engine.ts` against the `FaceEngine` interface.
-3. Run the hardware rows of §6 on the actual scanner device, starting with enrolled employees
-   consenting to be tested, and record the threshold that was chosen and why.
-4. Switch `Allow face recognition attendance` on in **Settings → Face recognition**. The switch
-   starts off, and the scanner explains why in those terms; it is not a decoration on a page that is
-   already working.
+The module is already on: the switch is true in this branch, the engine loads both models, and the
+scanner answers. What has not happened is any measurement against this company.
+
+1. Complete the provenance table in §3 — export commit, date, licence, reviewed permission terms. The
+   weights are in place; the record of where they came from is the owner's.
+2. Decide, before enrolling anyone, how the two `.onnx` files reach the machine that will answer
+   production scans (§7). A deployment without them recognises nobody and says so.
+3. Run the hardware rows of §6 on the actual scanner device, starting with employees who consent to be
+   tested, and record the threshold that was chosen and why. Until that has been done, §4 stays true.
+4. Enroll through **Face Scanner → Faces → New**, one person at a time, with the consent box as the
+   deliberate step it is. Enrollment writes `pending` first and only seals a template the server
+   produced from the frames it was given.
+5. Keep the approval dialog in use. It is not a confirmation click on the way to an obvious answer: it
+   is the point at which a person, not a cosine figure, decides that this attendance happened.

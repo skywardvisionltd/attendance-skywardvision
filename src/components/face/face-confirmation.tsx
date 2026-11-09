@@ -7,7 +7,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import type { ScanMode } from "@/components/scanner/scan-confirmation";
-import type { RecognitionState } from "@/server/actions/faces";
+import type { RecognitionState } from "@/lib/face-types";
 
 type Match = Extract<RecognitionState, { kind: "matched" }>;
 

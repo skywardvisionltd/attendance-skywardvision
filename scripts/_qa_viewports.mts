@@ -77,22 +77,33 @@ const directoryPath = pathOf((await directory.enableDirectory()).url);
  * The reports screen builds its summary cards and charts only from recorded days, so on a branch where
  * nothing has been scanned yet it renders the empty state and the sweep measures a page that is mostly
  * absent. One complete session for the subject on today's company date is written here and deleted at
- * teardown; it is the only attendance row this run creates.
+ * teardown; it is the only attendance row this run creates. A day that is already on the branch is
+ * measured as it stands — a row this run did not write is not this run's to delete, and the unique
+ * index on `(employee_id, work_date)` would rather refuse the insert than duplicate the day.
  */
 const companySettings = await getSettings();
 const probeDay = companyDayOf(companySettings.timezone, new Date());
-const [probeSession] = await executeRows<{ id: string }>(sql`
-  INSERT INTO "attendance_sessions" (
-    "employee_id", "work_date", "check_in_at", "check_out_at", "duration_seconds", "status", "source"
-  )
-  VALUES (
-    ${subjectRow.id}::uuid, ${probeDay}::date,
-    ${probeDay}::timestamptz + interval '9 hours',
-    ${probeDay}::timestamptz + interval '17 hours',
-    28800, 'complete', 'manual'
-  )
-  RETURNING "id"
+const [dayAlreadyRecorded] = await executeRows<{ id: string }>(sql`
+  SELECT "id" FROM "attendance_sessions"
+  WHERE "employee_id" = ${subjectRow.id}::uuid AND "work_date" = ${probeDay}::date
+  LIMIT 1
 `);
+const probeSession = dayAlreadyRecorded
+  ? null
+  : (
+      await executeRows<{ id: string }>(sql`
+        INSERT INTO "attendance_sessions" (
+          "employee_id", "work_date", "check_in_at", "check_out_at", "duration_seconds", "status", "source"
+        )
+        VALUES (
+          ${subjectRow.id}::uuid, ${probeDay}::date,
+          ${probeDay}::timestamptz + interval '9 hours',
+          ${probeDay}::timestamptz + interval '17 hours',
+          28800, 'complete', 'manual'
+        )
+        RETURNING "id"
+      `)
+    )[0] ?? null;
 
 /**
  * The admin side has to hold up on a phone too — the daily sheet is read on the move.
@@ -504,7 +515,7 @@ if (probeSession) {
   await getDb().delete(attendanceSessions).where(eq(attendanceSessions.id, probeSession.id));
 }
 console.log(restored.length === 0 ? "public state handed back unchanged" : `public state restored:\n  · ${restored.join("\n  · ")}`);
-console.log(probeSession ? `probe session ${probeDay} removed again` : "no probe session to remove");
+console.log(probeSession ? `probe session ${probeDay} removed again` : dayAlreadyRecorded ? `the subject already had a recorded ${probeDay}; measured, and left exactly as found` : "no probe session to remove");
 
 if (problems.length > 0) {
   console.error("VIEWPORT CHECKS FAILED:\n" + problems.join("\n"));

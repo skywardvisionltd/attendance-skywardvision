@@ -43,8 +43,8 @@ never appear.
 | `face_recognition_enabled` | boolean NOT NULL | `false` | the switch on **Settings → Face recognition**; off means no comparison is attempted |
 | `face_match_threshold` | real NOT NULL | `0.45` | lowest cosine similarity allowed to open the confirmation dialog |
 | `face_ambiguity_margin` | real NOT NULL | `0.06` | how far the leader must stand clear of a second employee, or nothing is decided |
-| `face_max_image_size` | integer NOT NULL | `640` | longest edge, in pixels, of the frame the browser hands the model |
-| `face_frame_interval_ms` | integer NOT NULL | `900` | how often an open scanner examines a frame |
+| `face_max_image_size` | integer NOT NULL | `640` | longest edge, in pixels, of the frame the scanner sends the server — which is also what YuNet resizes to |
+| `face_frame_interval_ms` | integer NOT NULL | `900` | how often an open scanner examines a frame; 500 ms is the floor, because that is the server's own ceiling of 120 frames a minute per session |
 | `updated_at` | timestamptz NOT NULL | `now()` | |
 
 The five `face_*` columns arrived additively with `0009`, and
