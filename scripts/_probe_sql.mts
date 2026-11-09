@@ -44,6 +44,5 @@ const stored = await executeRows<Record<string, unknown>>(sql`
 console.log("stored after:", stored);
 
 await getDb().execute(sql`DELETE FROM "attendance_events" WHERE "session_id" IN (SELECT "id" FROM "attendance_sessions" WHERE "work_date" = ${day}::date)`);
-await getDb().execute(sql`DELETE FROM "audit_entries" WHERE "entity_id" IN (SELECT "id" FROM "attendance_sessions" WHERE "work_date" = ${day}::date)`);
 await getDb().execute(sql`DELETE FROM "attendance_sessions" WHERE "work_date" = ${day}::date`);
 console.log("cleaned");

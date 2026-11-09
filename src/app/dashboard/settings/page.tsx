@@ -1,5 +1,6 @@
 import { Clock, Globe2, ShieldCheck } from "lucide-react";
 import { SettingsForm } from "@/components/settings-form";
+import { SettingsReset } from "@/components/settings-reset";
 import { ButtonLink } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { FlashMessage } from "@/components/ui/states";
@@ -9,6 +10,7 @@ import { DEFAULT_TIMEZONE, TIMEZONE_CHOICES, formatClock, formatDay, requestTime
 import { WEEK_DAYS } from "@/lib/week-days";
 import { readParam, type RawParams } from "@/lib/search-params";
 import { requireAdmin } from "@/lib/auth";
+import { readResetTally } from "@/server/deletion";
 import { getSettings } from "@/server/queries";
 
 export const metadata = { title: "Company settings — Skyward Vision" };
@@ -21,8 +23,11 @@ export default async function SettingsPage(props: { searchParams: Promise<RawPar
   const raw = await props.searchParams;
   const settings = await getSettings();
   const now = await requestTime();
+  // Counted live so the reset card reports what is actually in the database, not a rough claim.
+  const tally = await readResetTally();
 
   const saved = readParam(raw, "saved") === "1";
+  const reset = readParam(raw, "reset") === "1";
   const zone = settings.timezone || DEFAULT_TIMEZONE;
   const today = WEEK_DAYS.find((day) => day.key === weekdayKey(now, zone));
 
@@ -35,9 +40,19 @@ export default async function SettingsPage(props: { searchParams: Promise<RawPar
       />
 
       {saved ? <FlashMessage>Settings saved to the database.</FlashMessage> : null}
+      {reset ? (
+        <FlashMessage>
+          Site reset complete. Employees, departments, attendance history, QR credentials and every
+          share link were removed; your account and these settings were kept.
+        </FlashMessage>
+      ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start">
-        <SettingsForm settings={settings} timezoneChoices={[...TIMEZONE_CHOICES]} />
+        <div className="flex min-w-0 flex-col gap-5">
+          <SettingsForm settings={settings} timezoneChoices={[...TIMEZONE_CHOICES]} />
+
+          {tally ? <SettingsReset tally={tally} /> : null}
+        </div>
 
         <div className="flex flex-col gap-4 xl:sticky xl:top-6">
           <Card>

@@ -1,5 +1,6 @@
 import { Users } from "lucide-react";
 import { readParam, type RawParams } from "@/lib/search-params";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { DirectoryCard } from "@/components/directory/directory-card";
 import { DirectoryFilters } from "@/components/directory/directory-filters";
 import { EmptyState } from "@/components/ui/states";
@@ -39,7 +40,7 @@ export async function DirectoryBoard({ raw }: { raw: RawParams }) {
   const truncated = entries.length === RESULT_LIMIT;
   const departmentLabel =
     filters.departmentId === "none"
-      ? "No department"
+      ? UNTITLED_DEPARTMENT
       : departments.find((department) => department.id === filters.departmentId)?.name;
 
   const people = `${entries.length} ${entries.length === 1 ? "person" : "people"}`;

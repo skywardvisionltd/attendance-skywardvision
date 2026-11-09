@@ -143,8 +143,8 @@ export const sessionRefSchema = z.object({ sessionId: uuid("Missing attendance r
 export const employeeRefSchema = z.object({ employeeId: uuid("Missing employee") });
 
 /**
- * A correction is only accepted with an explanation: the reason is stored on the superseding
- * events and in the audit trail. The wall-clock texts are resolved against the company timezone.
+ * A correction is only accepted with an explanation: the reason is stored on the two superseding
+ * events. The wall-clock texts are resolved against the company timezone.
  */
 export const correctionSchema = z.object({
   sessionId: uuid("Missing attendance record"),
@@ -314,15 +314,17 @@ export const directorySettingsSchema = z.object({
 export type DirectorySettingsInput = z.output<typeof directorySettingsSchema>;
 
 /**
- * The gate on a password-protected share link: which share (`kind:<token row id>`, echoed by the
- * page that rendered the form) plus the typed password. Never the visitor's URL secret, so a
- * password attempt leaves no trace of a working link.
+ * The gate on a password-protected share: which share (`kind:<token row id>`, echoed by the page
+ * that rendered the form) plus the typed password. Never the visitor's URL secret, so a password
+ * attempt leaves no trace of a working link. The optional `readable` tail is the surface stamp for
+ * the open address (`/employee/<slug>` and the site root); a private link sends the bare reference,
+ * exactly as it always did. Anything else is refused before it reaches the gate.
  */
 export const shareReferenceSchema = z
   .string()
   .trim()
   .regex(
-    /^(profile|directory):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    /^(profile|directory):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(:readable)?$/i,
     "Unrecognised share link",
   );
 

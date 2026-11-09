@@ -7,7 +7,7 @@ import { EmployeeFilters } from "@/components/employee/employee-filters";
 import { EmployeeIdentity } from "@/components/employee/employee-identity";
 import { StatusBadge } from "@/components/ui/badge";
 import { ButtonLink } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/states";
+import { EmptyState, FlashMessage } from "@/components/ui/states";
 import { Pagination, SortHeaderLink, hrefWith } from "@/components/ui/pagination";
 import { PageContainer, PageHeader } from "@/components/ui/page";
 import { Table, TableShell, Td, Th, THead, Tr } from "@/components/ui/table";
@@ -281,6 +281,7 @@ export default async function EmployeesPage(props: {
   searchParams: Promise<RawParams>;
 }) {
   const raw = await props.searchParams;
+  const deleted = readParam(raw, "deleted") === "1";
 
   return (
     <PageContainer>
@@ -295,6 +296,11 @@ export default async function EmployeesPage(props: {
         description="Manage employee records, professional information, and employment status."
         title="Employees"
       />
+      {deleted ? (
+        <FlashMessage>
+          Employee deleted, with their attendance history, credential and public profile.
+        </FlashMessage>
+      ) : null}
       <Suspense fallback={<div className="h-64 rounded-[12px] bg-line-soft" />}>
         <Roster raw={raw} />
       </Suspense>

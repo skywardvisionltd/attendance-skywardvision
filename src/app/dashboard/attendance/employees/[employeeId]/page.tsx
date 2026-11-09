@@ -17,6 +17,7 @@ import { RangePresets } from "@/components/attendance/range-presets";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { ButtonLink } from "@/components/ui/button";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { Card, CardHeader } from "@/components/ui/card";
 import { FilterChoice } from "@/components/ui/filter-controls";
 import { type Params } from "@/components/ui/pagination";
@@ -162,7 +163,7 @@ async function History({ employeeId, raw }: { employeeId: string; raw: RawParams
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <StatusBadge active={employee.status === "active"} />
-              <Badge tone="navy">{employee.departmentName ?? "No department"}</Badge>
+              <Badge tone="navy">{employee.departmentName ?? UNTITLED_DEPARTMENT}</Badge>
               <Badge tone="cyan">{periodLabel(from, to)}</Badge>
             </div>
             <p className="mt-3 text-xs leading-relaxed text-ink-faint">
@@ -299,7 +300,7 @@ async function History({ employeeId, raw }: { employeeId: string; raw: RawParams
       <p className="flex items-start gap-2 text-xs leading-relaxed text-ink-soft">
         <Clock className="mt-0.5 size-4 shrink-0 text-ink-faint" aria-hidden />
         Unrecorded days are never counted as worked. A correction keeps the original events and
-        writes an audit entry with the reason.
+        stores the reason on the two events it writes.
       </p>
     </div>
   );

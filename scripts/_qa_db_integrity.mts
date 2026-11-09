@@ -129,22 +129,6 @@ await ask(
 );
 
 await ask(
-  "every audit entry sits in a known category with a result",
-  sql`select count(*)::int as n from "audit_entries"
-      where "category" is null or "outcome" is null or "action" is null`,
-  "a history row the filters on the activity screen cannot describe",
-);
-
-await ask(
-  "no audit entry stores a credential key in its metadata",
-  sql`select count(*)::int as n from "audit_entries"
-      where "details" ? 'password' or "details" ? 'token' or "details" ? 'cookie'
-         or "details" ? 'authorization' or "details" ? 'secret'
-         or "details" ? 'ciphertext' or "details" ? 'connection_string'`,
-  "a secret-shaped key that the writer should have dropped",
-);
-
-await ask(
   "every attendance event points at a session or an employee it can name",
   sql`select count(*)::int as n from "attendance_events" as "ev"
       where ("ev"."session_id" is not null and not exists

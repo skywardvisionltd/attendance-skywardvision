@@ -5,8 +5,15 @@ code does, something a harness in `scripts/` proves against the running app, or 
 purpose. Nothing here is a certification claim: this portal has had no formal penetration test or
 external assessment, and the wording reflects that.
 
-Related: [`audit-logging.md`](audit-logging.md) · [`deployment.md`](deployment.md) ·
-[`testing-checklist.md`](testing-checklist.md) · [`architecture.md`](architecture.md)
+One thing it reflects is a loss. The Activity History feature — the `audit_entries` table,
+`recordAudit()` and `/dashboard/audit-logs` — was removed at the owner's request in November 2026, and
+migration `0008_slow_sprite.sql` dropped the table from the live branch. There is therefore no durable
+record of who changed what: refusals and downloads survive as lines in the process log
+(`src/server/log.ts`, owned by [`architecture.md`](architecture.md)), and successes survive as
+nothing at all. Where a claim below used to rest on the trail, it says what happens now instead.
+
+Related: [`deployment.md`](deployment.md) · [`testing-checklist.md`](testing-checklist.md) ·
+[`architecture.md`](architecture.md) (which owns `src/server/log.ts`, the only logging left)
 
 ---
 
@@ -68,14 +75,15 @@ An attacker with the database alone learns no usable secret: see §6.
 `src/lib/login-throttle.ts`, keyed `x-forwarded-for (first hop) | lower-cased email`:
 
 - 5 failures inside 15 minutes ⇒ that key is blocked for 5 minutes; the response says how long in
-  coarse terms and writes no history row for the blocked attempts (the five failures that caused the
-  block are already recorded, and one row per request would make the audit table the victim).
+  coarse terms, and each request that arrives into the block writes one `auth.login_blocked` line to
+  the process log. Nothing is counted per address in the database any more.
 - In-memory, per process. Honest consequences: a second app instance keeps its own counters, and a
   restart clears them. It blunts a scripted guess against one account; it is not a network filter.
   For a public deployment, rate-limit at the proxy or CDN as well.
-- Failures are audited under `security / auth.login_failed` with `identifierBucket(email)` — a salted
-  bucket, not the address — so repeated guessing stays recognisable without the history collecting
-  every email ever tried.
+- A failure writes `auth.login_failed` to the process log with **no fields at all** — not the address,
+  not the email typed, not a salted bucket of either. `identifierBucket()` went with the audit trail,
+  so the log deliberately says less than the history rows used to. The cost: after a restart there is
+  no way to see how many guesses were made against which account, only that some were made.
 
 ## 5. Authorisation
 
@@ -85,11 +93,11 @@ The rule is that **no sensitive read or write trusts its own entry point**:
 | --- | --- |
 | `src/app/dashboard/layout.tsx` | `await requireAdmin()` — the whole tree is behind it |
 | Every streamed segment (`Overview`, `Roster`, `ReportsArea`, `HistoryArea`, `DailyArea`, …) | its own `await requireAdmin()`, because a Suspense child can render before the parent's check resolves |
-| Every server action that mutates | `await requireAdmin()` first, then Zod validation, then the write, then the audit entry |
+| Every server action that mutates | `await requireAdmin()` first, then Zod validation, then the write. Nothing after it: with `audit_entries` gone the change itself is the only record that it happened |
 | `/api/employees/search`, `/api/employees/[id]/qr` | `await requireAdmin()` |
 | Every export route under `/dashboard/**` | `await requireAdmin()` |
 | `/p/[token]`, `/directory/[token]`, their exports | share-token resolution only — never a session, and never the `employees` table |
-| `/`, `/employee/[slug]`, `/employee/[slug]/attendance`, its export | slug/token-free reads through `src/server/public-profile.ts`; the published/listed/active gate is re-evaluated per request |
+| `/`, `/employee/[slug]`, `/employee/[slug]/attendance`, its export | slug/token-free reads through `src/server/public-profile.ts`; the published/listed/active gate is re-evaluated per request, and where a password is set the gate runs before any field is projected |
 | `/api/health` | intentionally unauthenticated; returns `{status, database}` and nothing else |
 
 `src/lib/auth.ts` returns `null` for a cookie that names an admin who no longer exists, so deleting a
@@ -102,6 +110,64 @@ those columns are not in its `select`. `employee_code`, `email` and `phone` are 
 survive the projection when the admin ticked the matching visibility switch; email and phone default
 to **off**. The probes assert this on the serialised DTO, not on the file
 (`scripts/_qa_security_probes.mts`).
+
+Destructive writes add a third gate on top of `requireAdmin()`: `confirmAdminPassword()`
+(`src/server/confirm-password.ts`) re-verifies the admin password against the stored hash, throttled
+per action scope exactly like a sign-in (five misses in fifteen minutes locks that action for five),
+and refuses with an on-screen message plus one `admin.confirm_failed` line in the process log rather
+than a silent no. The deletion itself happens only in `src/server/deletion.ts`, after that check
+passes, inside one `runInTransaction()` statement list so a failure part-way leaves the data as it was.
+
+Four writes undo work permanently, and they are the only code in the application that destroys
+business rows:
+
+| Action | What it destroys |
+| --- | --- |
+| Delete one employee — `deleteEmployeePermanently()` | the person, their attendance sessions and events, QR credentials, public profile, every slug they ever held, and the live share-link row |
+| Delete one department — `deleteDepartment()` | the department only. `employees.department_id` is `ON DELETE SET NULL`, so every person in it survives unassigned and reads as `UNTITLED_DEPARTMENT` (`src/lib/department-label.ts`) — a display label, never a row; recreating the department does not put the assignments back |
+| Delete a reports window — `deleteAttendanceBetween()` | the sessions and the events on every calendar day in the inclusive range, for the whole company. The predicate is a pair of dates, not the on-screen filters, so a report narrowed to one person still clears everyone's |
+| Reset the site — `resetCompanyData()` | every employee, department, attendance session and event, QR credential, public profile, slug and share link. The admin row, `company_settings` and `directory_settings` sit outside the statement on purpose — without them there is no way back in |
+
+- **The password is asked for at the moment of destruction**, never carried over from sign-in, and the
+  rows that are about to go are counted while they still exist: the reset card and the reports control
+  print the counts in the dialog, the department dialog names the people who will move to
+  `UNTITLED_DEPARTMENT`, and an employee delete re-reads the row so the typed full name can be checked
+  against it before anything is removed.
+- **What the removal took away.** Until November 2026 each of these four also wrote a row to
+  `audit_entries` carrying the counts of what went, and that row was the only record afterwards that
+  the destruction had happened at all. It no longer exists. A completed delete now leaves a flash
+  message on the admin's own screen and nothing else — no name of who pressed it, no timestamp, no
+  account of how much attendance went with the person. A refused password leaves that message plus one
+  `admin.confirm_failed` log line naming the scope — and even that says only that a password did not
+  match, not which record was aimed at. A refusal for any other reason (the wrong typed word, the
+  typed name not matching, a range too wide, the throttle already locking the action) leaves a message
+  and writes no line at all. This is a real loss and is not compensated for anywhere else in the app.
+- **`npm run db:backup` taken beforehand is the only way back**, and the portal offers no undo. The
+  snapshot covers ten of the eleven tables (see §6 of [`deployment.md`](deployment.md)), so the real
+  recovery path is Neon's own instant restore on the branch.
+
+Covered today:
+
+- `employee.delete` — also requires the person's full name typed out, so the second factor is knowing
+  *who* is being removed, not only being signed in.
+- `department.delete` — its people survive and become unassigned.
+- `attendance.delete_range` — the "Delete this data" control on the reports screen. The window is
+  validated (`YYYY-MM-DD`, ordered, at most one calendar year) before the password is checked, and the
+  deletion follows the dates rather than the on-screen filters: an employee filter narrows what the
+  admin saw, not what goes. The count in the confirmation is a separate company-wide query using the
+  same date predicate, so the number quoted is the number removed, and the text says so.
+- `site.reset` — the Settings control, which additionally requires the word `RESET` typed exactly and
+  empties employees, departments, attendance, QR credentials, public profiles, addresses and share
+  links in one transaction.
+
+`scripts/_test_deletions.mts` runs the first three against the live branch on rows it creates and
+destroys, including the rollback of a transaction whose second statement fails.
+`scripts/_qa_owner_pass.mts` opens those same dialogs plus the reset in a real browser, reads what each
+one promises, checks its password and typed-name gate, then cancels and re-counts the rows afterwards to
+prove nothing went. **The reset has never been executed, and no delete has been taken to the end from a
+page** — a harness that wiped the branch it is testing could not report its own result — so the reset's
+guards and the last button of every destructive control are read rather than proven, and
+`npm run db:backup` is the only recovery from any of them.
 
 ## 6. Tokens: QR credentials and share links
 
@@ -134,15 +200,18 @@ that enum, and only then calls the atomic `markCheckIn` / `markCheckOut`. The un
 card cannot create two check-ins. The mode never changes on its own, and no code path records on scan
 alone.
 
-**Revocation semantics that exist** (each audited): `profile.published` reuses a live link,
+**Revocation semantics that exist** — each one reported in the dialog that ran it, none of them
+recorded anywhere afterwards: `profile.published` reuses a live link,
 `profile.unpublished` keeps the link but stops it resolving, `profile.link_revoked` kills the address
 and the sealed copy, `profile.link_regenerated` retires the old address and mints a new one
 (`lastRetiredAt`), and the directory has the same four.
 
 **A URL is the only secret on a public page**, so the leak paths are closed where they can be:
 `Referrer-Policy: same-origin` (no outgoing referrer from a share page), `X-Robots-Tag: noindex,
-nofollow` on every response, `no-store` on share HTML and exports, and no share address in any log
-line or audit detail.
+nofollow` on every response, `no-store` on share HTML and exports, and no share address in a log line.
+The closest thing the log carries is `share.unlock_blocked`, which writes the leading 40 characters of
+the gate reference — `kind:` plus most of the `share_tokens` row id. That names a row; it is not the
+256-bit secret that opens it, and it cannot be turned into one.
 
 > `noindex` is **not** an access-control mechanism. It asks cooperative crawlers to look away; it
 > does nothing to a person with the address, and it is not the reason these pages are private. The
@@ -152,14 +221,21 @@ line or audit detail.
 ## 6b. Readable employee addresses (`/employee/<slug>`)
 
 A slug is a **name, not a secret**. It grants nothing on its own: every request resolves the slug to
-an employee and then re-applies the same published, active and not-password-protected gate as the
-token route. Consequences that are deliberate:
+an employee and then re-applies the same published and active gate as the token route, plus that
+profile's own passphrase. Consequences that are deliberate:
 
 - The open directory (`/`) lists only active, published, listed, password-free profiles. A slug that
   is not listed is still open if the profile is published — the directory is a listing, not the
   authorisation.
-- A profile with a gate password is never served at a slug; its only entrance is `/p/<token>` plus the
-  passphrase cookie, so the readable path cannot become a way around the gate.
+- A profile with a gate password asks for it at the readable address too, with the same dialog, the
+  same check and the same unlock cookie as `/p/<token>` — the readable path is a second entrance to
+  one gate, never a way around it. While the dialog is unanswered nothing of the person is projected:
+  `readPublicProfileBySlug` returns the gate reference and stops. A grant is keyed by the token row
+  plus the hash epoch, so it opens both entrances and dies with the passphrase, in both cases.
+- The readable entrance never receives a share secret. Its reference carries the surface stamp
+  `readable`, and the landing address for a passed gate is rebuilt from the stored rows — the
+  profile's current slug, or `/` for the directory — so a token URL is never rendered or redirected
+  to a visitor who was only ever given the readable address.
 - Deactivating an employee unpublishes and unlists the profile; the slug route additionally requires
   `employees.status = 'active'`, so an older published row cannot keep serving a retired person.
 - Slugs are unique across active **and retired** rows. A rename retires the old row, inserts the new
@@ -180,12 +256,17 @@ token route. Consequences that are deliberate:
   session, `httpOnly`, `sameSite=lax`, `secure` in production.
 - Changing or removing the passphrase changes the epoch, so every older grant stops opening the
   link without anything having to be revoked server-side.
-- Wrong passphrases are audited (`share.unlock_failed`) and correct ones (`share.unlocked`); both
-  write only the share's identity, never the secret or the password.
-- Limits, stated honestly: the gate has no separate throttle — a share URL behind a passphrase is
-  guessable at whatever rate the host allows, which is why a gate is a convenience on a known-audience
-  link and not a substitute for keeping the address private. It also does not protect the PDF/CSV
-  export of an attendance summary beyond the same per-request check.
+- A wrong passphrase writes `share.unlock_failed` at warn with the share's `kind`; an attempt that
+  arrives into the throttle writes `share.unlock_blocked`. A correct passphrase writes nothing at all —
+  `share.unlocked` went with the audit table, so an opened link leaves no trace in the app. Neither
+  line ever carries the secret or the password.
+- Limits, stated honestly: guesses are counted per reference by `src/lib/login-throttle.ts` — five
+  refusals in fifteen minutes earn a five-minute block — but those counters are per-process and
+  in-memory, and a share's two entrances (`/p/<token>` and `/employee/<slug>`) are two references
+  with two counters each. A gate is therefore a convenience on a known-audience address, not a
+  substitute for keeping it private and not a defence against a determined scripted run. A locked
+  profile's PDF export is held to the same per-request check: the download route reads through
+  `readPublicProfileBySlug`, and a locked answer redirects to the page where the dialog lives.
 
 ## 8. Response headers
 
@@ -219,10 +300,11 @@ What that still buys: nothing loads from a foreign origin except images, no plug
 forms can only post back to this app, no other site may frame these pages, and no injected script can
 talk to a host the team did not ship — `connect-src 'self'` keeps every `fetch`, XHR and WebSocket
 inside the app, so stolen values cannot be phoned home. The most injected code could do is call
-endpoints this app already exposes, and those are session-gated (§5) and written to the audit trail
-(§11 of `audit-logging.md`). There is no third-party script, no external font and no analytics tag to
-policy; `worker-src` is stated for completeness, because QR decoding runs `jsqr` on the main thread
-and no service worker is registered.
+endpoints this app already exposes, and those are session-gated (§5); a download reached that way
+writes an `export.downloaded` line, but a read of a dashboard screen writes nothing, so with the audit
+trail gone an abusive call would leave no trace behind it. There is no third-party script, no external
+font and no analytics tag to policy; `worker-src` is stated for completeness, because QR decoding runs
+`jsqr` on the main thread and no service worker is registered.
 
 Why `'unsafe-inline'` is there: Next streams inline bootstrap and RSC flight payloads, and the
 root layout carries one inline script — the collapsed-rail reader in `src/app/layout.tsx`, a fixed
@@ -267,10 +349,18 @@ approved); the readable slug route applying the same published/active/no-passwor
 entropy, hash and seal round-trips; 200 freshly issued credentials all unique; a profile token
 presented to the attendance resolver; publish/unpublish/republish/revoke round-trips; directory
 disable/enable round-trips; gate passphrase behaviour; and the absence of any credential material,
-env-var value or password hash in page output or `audit_entries.details`.
+env-var value or password hash in the page output the probes fetch. In a browser rather than over
+HTTP, `scripts/_qa_owner_pass.mts` additionally proves that every destructive control described in §5
+renders its password gate — and its typed-name or typed-`RESET` confirmation — before any row can go,
+and that cancelling it leaves the counts unchanged.
 
 Not proven, recorded here rather than glossed:
 
+- **The process log is not asserted by any harness.** `_qa_security_probes.mts` scans the bodies of
+  the pages it fetches; nothing reads the server's stdout. So the redaction in `src/server/log.ts`,
+  the field lists in the table in [`architecture.md`](architecture.md) and the claim that no secret
+  reaches a log line are read out of the source and reasoned about, not measured against a running
+  process.
 - **Server actions were not fuzzed over HTTP.** In dev, a server-action POST from a hand-built
   request does not reach the action (multipart returns 500 "Connection closed", urlencoded 404), so
   cookie attributes are read from `src/lib/session.ts` instead of observed on a response, and the
@@ -278,6 +368,8 @@ Not proven, recorded here rather than glossed:
   for this gap.
 - The throttle is single-process, so its behaviour under a multi-instance deployment is reasoned
   about, not measured.
+- Nothing proves that a completed destructive action is attributable to anyone, because nothing in the
+  app records it (§5). No test asserts a history that no longer exists.
 - No external dependency audit, secret-scanning or malware/SCA pipeline is configured in this repo.
   `npm audit` before a real deployment is a manual step; see [`deployment.md`](deployment.md).
 - No formal penetration test or compliance certification has been performed, and nothing here should
@@ -291,3 +383,11 @@ rest beyond the two sealing keys, and no key-rotation ceremony. `AUTH_SECRET`, `
 and `SHARE_TOKEN_KEY` are single active values each; rotating one revokes what was issued under the
 old value (sessions die, sealed tokens must be re-issued), which is why `docs/deployment.md` treats
 rotation as a planned operation rather than a config edit.
+
+And, as of the owner's November 2026 request, **no activity history of any kind**: no `audit_entries`
+table, no `/dashboard/audit-logs` screen, no export of either, no retention rule and no purge job —
+because there is nothing left to retain or purge. Nothing in this portal answers *who changed what,
+when, to which record*, and no alerting or after-the-fact reconstruction depends on it. An
+investigation into a wrong or hostile change starts from what the database currently holds, the
+process log if the host kept stdout, and Neon's own activity features. If a durable trail is wanted
+again it has to be designed and built from scratch; nothing here can be switched back on.

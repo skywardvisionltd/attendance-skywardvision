@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { containsPattern } from "@/lib/like";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import {
   admins,
   attendanceEvents,
@@ -521,7 +522,7 @@ export async function listAttendanceEvents(
     .limit(limit);
 }
 
-/** Every event behind one session, oldest first — the audit trail of a single day. */
+/** Every event behind one session, oldest first — how the day was actually recorded. */
 export async function listSessionEvents(sessionId: string): Promise<AttendanceEventRow[]> {
   return eventsSource(eq(attendanceEvents.sessionId, sessionId)).orderBy(asc(attendanceEvents.occurredAt));
 }
@@ -592,7 +593,7 @@ export type DepartmentRollup = {
 export function rollupByDepartment(sessions: AttendanceSession[]): DepartmentRollup[] {
   const groups = new Map<string, AttendanceSession[]>();
   for (const session of sessions) {
-    const name = session.departmentName ?? "No department";
+    const name = session.departmentName ?? UNTITLED_DEPARTMENT;
     const bucket = groups.get(name);
     if (bucket) bucket.push(session);
     else groups.set(name, [session]);

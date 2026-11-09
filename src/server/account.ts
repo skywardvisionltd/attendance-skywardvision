@@ -3,7 +3,6 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { admins } from "@/db/schema";
 import { hashPassword, verifyPassword } from "@/lib/password";
-import { recordAudit } from "@/server/audit";
 import type { FieldErrors } from "@/server/validation";
 import type { AccountInput, PasswordChangeInput } from "@/server/validation";
 
@@ -83,29 +82,12 @@ export async function updateAccount(
     .where(eq(admins.id, adminId))
     .returning({ sessionVersion: admins.sessionVersion });
 
-  // Field names only. The login email is personal data and the username identifies the account;
-  // neither belongs in a history row that other screens, exports and future integrations can read.
-  const changed: string[] = [];
-  if (input.email !== account.email) changed.push("login email");
-  if (input.username !== account.username) changed.push("username");
-  if (input.fullName !== account.fullName) changed.push("display name");
-
-  await recordAudit({
-    adminId,
-    category: "admin_account",
-    action: "account.updated",
-    entityType: "admin",
-    entityId: adminId,
-    summary: changed.length > 0 ? `Administrator account updated: ${changed.join(", ")}.` : "Administrator account saved unchanged.",
-    details: { fields: changed.length > 0 ? changed : ["none"] },
-  });
-
   return { ok: true, sessionVersion: updated.sessionVersion };
 }
 
 /**
  * Replaces the password hash with a freshly derived one. Nothing about the old or new password
- * is written to the audit row, the response, or the logs.
+ * leaves this function — not the result, and not the logs.
  */
 export async function changePassword(
   adminId: string,
@@ -131,16 +113,6 @@ export async function changePassword(
     })
     .where(eq(admins.id, adminId))
     .returning({ sessionVersion: admins.sessionVersion });
-
-  await recordAudit({
-    adminId,
-    category: "admin_account",
-    action: "account.password_changed",
-    entityType: "admin",
-    entityId: adminId,
-    summary: "Administrator password changed. Other sessions were signed out.",
-    details: { sign_out_other_sessions: true },
-  });
 
   return { ok: true, sessionVersion: updated.sessionVersion };
 }

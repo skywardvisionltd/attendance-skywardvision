@@ -18,6 +18,7 @@ import {
 } from "@/server/queries";
 import type { Settings } from "@/server/queries/settings";
 import { firstOfMonth, resolveRange } from "@/lib/date-range";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { companyDayOf, formatCalendarDate, formatDuration, rangeBounds, requestTime } from "@/lib/time";
 
 export type ReportScope = {
@@ -222,7 +223,7 @@ export function scopeLabels(dataset: ReportDataset): { label: string; value: str
   if (scope.departmentId) {
     const named =
       scope.departmentId === "none"
-        ? "No department"
+        ? UNTITLED_DEPARTMENT
         : (departments.find((department) => department.id === scope.departmentId)?.name ??
           scope.departmentId);
     lines.push({ label: "Department", value: named });

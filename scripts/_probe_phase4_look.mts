@@ -38,7 +38,7 @@ await profiles.saveProfileVisibility(subject.id, admin.id, {
   ...DEFAULT_PROFILE_VISIBILITY,
   attendance: true,
 });
-const published = await profiles.publishProfile(subject.id, admin.id);
+const published = await profiles.publishProfile(subject.id);
 await profiles.setCardProfileQr(subject.id, admin.id, true);
 
 const token = new URL(published.url).pathname.split("/").pop();
@@ -58,5 +58,5 @@ for (const [name, path] of routes) {
 }
 
 await profiles.setCardProfileQr(subject.id, admin.id, false);
-await profiles.unpublishProfile(subject.id, admin.id);
+await profiles.unpublishProfile(subject.id);
 await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);

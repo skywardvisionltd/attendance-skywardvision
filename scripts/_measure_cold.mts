@@ -79,8 +79,8 @@ try {
     phone: true,
     attendance: true,
   });
-  const profilePathValue = pathOf((await profiles.publishProfile(subject.id, admin.id)).url);
-  const directoryPathValue = pathOf((await directory.enableDirectory(admin.id)).url);
+  const profilePathValue = pathOf((await profiles.publishProfile(subject.id)).url);
+  const directoryPathValue = pathOf((await directory.enableDirectory()).url);
 
   const surfaces: { label: string; path: string; auth: boolean }[] = [
     { label: "/login (sign-in form)", path: "/login", auth: false },
@@ -91,11 +91,9 @@ try {
     { label: "/directory/<token>", path: directoryPathValue, auth: false },
     { label: "/dashboard (overview)", path: "/dashboard", auth: true },
     { label: "/dashboard/employees (roster)", path: "/dashboard/employees", auth: true },
-    { label: "/dashboard/audit-logs", path: "/dashboard/audit-logs", auth: true },
     { label: "employee card PDF", path: `/dashboard/employees/${subject.id}/card-export`, auth: true },
     { label: "public profile PDF", path: `/dashboard/employees/${subject.id}/profile-export`, auth: true },
     { label: "attendance history CSV", path: `/dashboard/attendance/employees/${subject.id}/export?format=csv`, auth: true },
-    { label: "activity history CSV", path: "/dashboard/audit-logs/export?format=csv", auth: true },
     { label: "report CSV", path: "/dashboard/reports/export?format=csv&from=2026-01-01&to=2026-12-31", auth: true },
     { label: "public attendance PDF", path: `${profilePathValue}/attendance/export`, auth: false },
   ];
@@ -117,10 +115,10 @@ try {
   } as typeof DEFAULT_PROFILE_VISIBILITY;
   await profiles.saveProfileVisibility(subject.id, admin.id, restore);
   if ((profileBefore?.status ?? "draft") !== "published") {
-    await profiles.revokeProfileLink(subject.id, admin.id);
+    await profiles.revokeProfileLink(subject.id);
   }
   if (!directoryBefore?.enabled) {
-    await directory.disableDirectory(admin.id);
+    await directory.disableDirectory();
   }
   const [profileAfter] = await getDb()
     .select({ status: employeePublicProfiles.status })

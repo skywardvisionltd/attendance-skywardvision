@@ -3,7 +3,7 @@ loadEnv({ path: ".env.local" });
 import { neon } from "@neondatabase/serverless";
 import { writeFileSync } from "node:fs";
 const sql = neon(process.env.DATABASE_URL!);
-const tables = ["admins","company_settings","departments","employees","qr_credentials","attendance_sessions","attendance_events","audit_entries","share_tokens","employee_public_profiles","directory_settings"];
+const tables = ["admins","company_settings","departments","employees","qr_credentials","attendance_sessions","attendance_events","share_tokens","employee_public_profiles","directory_settings"];
 const dump: Record<string, unknown> = {};
 for (const t of tables) dump[t] = await sql.query(`select * from ${t}`);
 writeFileSync(".qa/phase4-premigration-dump.json", JSON.stringify(dump, null, 2));

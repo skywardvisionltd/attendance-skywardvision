@@ -1,8 +1,8 @@
 /**
  * Phase 4, task 6: the buttons on the public-profile section, clicked in a real browser. Every write
- * is checked three times — in the page after a reload, in the server's own view of the profile, and
- * in the audit trail — so "the form saved" means the row actually changed. No share address is
- * printed; probe content is cleaned up at the end.
+ * is checked twice — in the page after a reload and in the server's own view of the profile — so
+ * "the form saved" means the row actually changed. No share address is printed; probe content is
+ * cleaned up at the end.
  */
 import { config as loadEnv } from "dotenv";
 import { spawn } from "node:child_process";
@@ -16,9 +16,9 @@ const BASE = process.env.APP_URL;
 const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const DEBUG_PORT = 9344;
 
-const { asc, eq, gt } = await import("drizzle-orm");
+const { asc, eq } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { admins, attendanceSessions, auditEntries, employees } = await import("@/db/schema");
+const { admins, attendanceSessions, employees } = await import("@/db/schema");
 const profiles = await import("@/server/profiles");
 const { capturePublicState, restorePublicState } = await import("./_qa_state");
 const { DEFAULT_PROFILE_VISIBILITY } = await import("@/server/validation");
@@ -65,10 +65,9 @@ await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIB
 const before = await profiles.peekProfileAdminView(subject.id);
 // Revoking a link also stamps the profile `revoked`, so unpublish has to come second to land on a
 // plain draft — the state the click-through starts from.
-if (before?.link.state === "live") await profiles.revokeProfileLink(subject.id, admin.id);
-await profiles.unpublishProfile(subject.id, admin.id);
+if (before?.link.state === "live") await profiles.revokeProfileLink(subject.id);
+await profiles.unpublishProfile(subject.id);
 
-const startedAt = new Date();
 const recordUrl = `${BASE}/dashboard/employees/${subject.id}`;
 
 // ---------------------------------------------------------------- chrome over cdp
@@ -209,14 +208,14 @@ async function shareLinkState(): Promise<{
 }
 
 /**
- * The status pill on the Share link card. Anchored on the card heading rather than the address
+ * The status pill on the public-address card. Anchored on the card heading rather than the address
  * panel, because revoking removes the panel entirely.
  */
 async function rowBadge(): Promise<string> {
   return pageScript<string>(`(() => {
     const heading = [...document.querySelectorAll("h2")]
-      .find((el) => (el.textContent || "").trim() === "Share link");
-    if (!heading) return "no share-link card";
+      .find((el) => (el.textContent || "").trim() === "Public address");
+    if (!heading) return "no public-address card";
     const header = heading.parentElement && heading.parentElement.parentElement;
     if (!header) return "no card header";
     const hit = [...header.querySelectorAll("span")].find((el) =>
@@ -286,25 +285,6 @@ expect("the server closed the link", revoked !== null && revoked.link.state !== 
 
 const afterRevoke = await fetch(`${BASE}${new URL(sharedUrl).pathname}`, { redirect: "manual" });
 expect("the old address no longer opens", (await afterRevoke.text()).includes("no longer opens"));
-
-// ---------------------------------------------------------------- what the audit trail saw
-
-const rows = await getDb()
-  .select({ action: auditEntries.action, details: auditEntries.details, summary: auditEntries.summary })
-  .from(auditEntries)
-  .where(gt(auditEntries.createdAt, startedAt))
-  .orderBy(asc(auditEntries.createdAt));
-
-const fresh = rows.filter((row) => (row.details as { employeeId?: string } | null)?.employeeId === subject.id);
-const seen = new Set(fresh.map((row) => row.action));
-for (const action of ["profile.visibility_changed", "profile.published", "profile.link_revoked"]) {
-  expect(`the audit trail records ${action}`, seen.has(action));
-}
-const shareSecret = new URL(sharedUrl).pathname.split("/").pop() ?? "no-secret";
-expect(
-  "no audit row repeats the share token",
-  !fresh.some((row) => JSON.stringify([row.details, row.summary]).includes(shareSecret)),
-);
 
 // ---------------------------------------------------------------- teardown
 

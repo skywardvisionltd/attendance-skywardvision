@@ -9,7 +9,7 @@ import { config as loadEnv } from "dotenv";
 
 loadEnv({ path: ".env.local" });
 
-const { asc, count, eq, isNotNull } = await import("drizzle-orm");
+const { asc, count, eq, isNotNull, isNull } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
 const {
   attendanceEvents,
@@ -208,9 +208,12 @@ expect(
   companyDayOf("Asia/Karachi", instant) === "2026-11-07" && companyDayOf("America/New_York", instant) === "2026-11-06",
 );
 
+// A correction rewrites the instants and deliberately leaves the day where it was filed, so only
+// untouched sessions are held to the check-in-zone rule — the same exemption `_qa_db_integrity` uses.
 const storedDays = await getDb()
   .select({ workDate: attendanceSessions.workDate, checkInAt: attendanceSessions.checkInAt })
-  .from(attendanceSessions);
+  .from(attendanceSessions)
+  .where(isNull(attendanceSessions.correctedAt));
 expect(
   "stored work dates still reflect the zone used at check-in",
   storedDays.every((row) => row.workDate === companyDayOf(settingsBefore.timezone, row.checkInAt)),

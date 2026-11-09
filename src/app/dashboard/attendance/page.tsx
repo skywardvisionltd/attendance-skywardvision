@@ -16,6 +16,7 @@ import { DateNavigation } from "@/components/attendance/date-navigation";
 import { ButtonLink } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { FilterChoice, SearchBox } from "@/components/ui/filter-controls";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { Pagination, hrefWith, type Params } from "@/components/ui/pagination";
 import { PageContainer, PageHeader } from "@/components/ui/page";
 import { EmptyState, SkeletonBlock } from "@/components/ui/states";
@@ -232,7 +233,7 @@ async function Roster({ raw }: { raw: SearchParamsState }) {
                   value: department.id,
                   label: department.name,
                 })),
-                { value: "none", label: "No department" },
+                { value: "none", label: UNTITLED_DEPARTMENT },
               ]}
               paramKey="department"
             />

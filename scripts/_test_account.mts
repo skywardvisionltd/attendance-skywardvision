@@ -11,7 +11,7 @@ loadEnv({ path: ".env.local" });
 const { randomBytes } = await import("node:crypto");
 const { eq, inArray, sql } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { admins, auditEntries } = await import("@/db/schema");
+const { admins } = await import("@/db/schema");
 const { hashPassword, verifyPassword } = await import("@/lib/password");
 const { changePassword, readAccountProfile, updateAccount } = await import("@/server/account");
 const { passwordChangeSchema } = await import("@/server/validation");
@@ -168,29 +168,7 @@ try {
     RETURNING "id"
   `);
   check("duplicate login email blocked at the database", (dupe as { rows: unknown[] }).rows.length === 0);
-
-  const audits = await getDb()
-    .select({
-      action: auditEntries.action,
-      summary: auditEntries.summary,
-      details: auditEntries.details,
-    })
-    .from(auditEntries)
-    .where(inArray(auditEntries.entityId, [first.id, second.id]));
-
-  check(
-    "account changes are audited",
-    audits.length === 2 &&
-      audits.some((row) => row.action === "account.updated") &&
-      audits.some((row) => row.action === "account.password_changed"),
-  );
-  const written = JSON.stringify(audits);
-  check(
-    "no password material in the audit trail",
-    !written.includes("fixture-rotated-9") && !written.includes(FIRST.password),
-  );
 } finally {
-  await getDb().delete(auditEntries).where(inArray(auditEntries.entityId, [first.id, second.id]));
   await getDb().delete(admins).where(inArray(admins.id, [first.id, second.id]));
   check("fixtures removed, live admins untouched", (await countAdmins()) === baseline);
   const after = await getDb().select({ id: admins.id, v: admins.sessionVersion }).from(admins);

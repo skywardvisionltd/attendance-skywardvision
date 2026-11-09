@@ -42,14 +42,46 @@ function matches(row: ProfileRosterRow, search: string) {
 }
 
 function LinkCell({ row }: { row: ProfileRosterRow }) {
-  if (row.link.state === "live" && row.link.url) {
+  // The readable address is what gets handed out, so it is the field the copy button fills. The
+  // token link stays reachable underneath — it is the only unguessable door to the same page.
+  const address = row.address?.url ?? null;
+  const tokenUrl = row.link.state === "live" ? row.link.url : null;
+
+  if (address) {
+    return (
+      <>
+        <div className="flex min-w-0 items-center gap-1.5" data-share-link>
+          <input
+            aria-label={`Public address for ${row.employeeName}`}
+            className={`${controlClass} numeric h-9 min-w-0 flex-1 text-xs`}
+            readOnly
+            value={address}
+          />
+          <CopyLinkButton />
+        </div>
+        {tokenUrl ? (
+          <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+            <input
+              aria-label={`Private link for ${row.employeeName}`}
+              className={`${controlClass} numeric h-8 min-w-0 flex-1 text-[11px] text-ink-soft`}
+              readOnly
+              value={tokenUrl}
+            />
+            <CopyLinkButton size="sm" />
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  if (tokenUrl) {
     return (
       <div className="flex min-w-0 items-center gap-1.5" data-share-link>
         <input
           aria-label={`Public link for ${row.employeeName}`}
           className={`${controlClass} numeric h-9 min-w-0 flex-1 text-xs`}
           readOnly
-          value={row.link.url}
+          value={tokenUrl}
         />
         <CopyLinkButton />
       </div>
@@ -72,8 +104,13 @@ function ProfileRow({ row, timeZone }: { row: ProfileRosterRow; timeZone: string
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-navy">{row.employeeName}</p>
             <p className="numeric mt-0.5 truncate text-xs text-ink-soft">
-              {row.employeeCode}
-              {row.departmentName ? ` · ${row.departmentName}` : ""}
+              <span className="md:hidden">{row.employeeCode}</span>
+              {row.departmentName ? (
+                <>
+                  <span className="md:hidden"> · </span>
+                  {row.departmentName}
+                </>
+              ) : null}
             </p>
           </div>
         </div>
@@ -81,6 +118,10 @@ function ProfileRow({ row, timeZone }: { row: ProfileRosterRow; timeZone: string
           {statusBadge[row.status]}
           {row.directoryListing ? <Badge tone="cyan">Listed</Badge> : null}
         </div>
+      </Td>
+
+      <Td className="hidden w-[12%] md:table-cell">
+        <p className="numeric text-sm text-navy">{row.employeeCode}</p>
       </Td>
 
       <Td className="hidden w-[22%] md:table-cell">
@@ -200,7 +241,8 @@ async function ProfileRoster({ raw }: { raw: RawParams }) {
         <TableShell>
           <Table>
             <THead>
-              <Th className="w-[40%] md:w-[36%]">Employee</Th>
+              <Th className="w-[40%] md:w-[34%]">Employee</Th>
+              <Th className="hidden w-[12%] md:table-cell">Code</Th>
               <Th className="hidden w-[22%] md:table-cell">State</Th>
               <Th>Public link</Th>
               <Th className="w-[8%] text-right">
@@ -220,7 +262,7 @@ async function ProfileRoster({ raw }: { raw: RawParams }) {
         <Eye className="mt-0.5 size-4 shrink-0 text-cyan-deep" aria-hidden />
         <span>
           A link resolves only while its profile is published and this address is still the active
-          one. Revoking or regenerating never deletes the text or the audit trail.
+          one. Revoking or regenerating never deletes the profile text.
         </span>
       </p>
     </>

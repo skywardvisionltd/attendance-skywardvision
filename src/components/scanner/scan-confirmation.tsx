@@ -5,6 +5,7 @@ import { CircleCheck, LogIn, LogOut, TriangleAlert, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { recordScanAction, type MarkState, type ScanState } from "@/server/actions/attendance";
 
 type Identified = Extract<ScanState, { kind: "valid" }>;
@@ -138,7 +139,7 @@ export function ScanConfirmation({
                 Department
               </dt>
               <dd className="mt-1 truncate text-sm text-navy">
-                {employee.departmentName ?? <span className="text-ink-faint">Not assigned</span>}
+                {employee.departmentName ?? <span className="text-ink-faint">{UNTITLED_DEPARTMENT}</span>}
               </dd>
             </div>
             <div className="min-w-0 sm:col-span-2">

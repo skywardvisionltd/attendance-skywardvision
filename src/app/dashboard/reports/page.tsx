@@ -18,6 +18,7 @@ import { dayLabel } from "@/components/attendance/session-table";
 import { EmployeeIdentity } from "@/components/employee/employee-identity";
 import { ActivityBars } from "@/components/reports/activity-bars";
 import { BreakdownBars } from "@/components/reports/breakdown-bars";
+import { DeleteRangeControl } from "@/components/reports/delete-range-control";
 import { ExceptionTable } from "@/components/reports/exception-table";
 import { ExportLinks } from "@/components/reports/export-links";
 import { isReportsView, ReportsViewTabs, type ReportsView } from "@/components/reports/view-tabs";
@@ -29,8 +30,10 @@ import { PageContainer, PageHeader, SectionHeading } from "@/components/ui/page"
 import { Table, TableShell, Td, Th, THead, Tr } from "@/components/ui/table";
 import { hrefWith, Pagination } from "@/components/ui/pagination";
 import { plural } from "@/lib/plural";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { readEnumParam, readIntParam, readParam, toLinkParams, type RawParams } from "@/lib/search-params";
 import { requireAdmin } from "@/lib/auth";
+import { countAttendanceBetween } from "@/server/deletion";
 import { rangePresets } from "@/lib/date-range";
 import { formatDuration } from "@/lib/time";
 import { loadReportData, REPORT_STATUSES } from "@/server/reports/dataset";
@@ -77,6 +80,10 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
   const view: ReportsView = isReportsView(requestedView) ? requestedView : "summary";
   const page = readIntParam(raw, "page", 1);
 
+  // The delete below clears the window for the whole company, so the dialog quotes the company-wide
+  // count instead of the filtered rows this screen happens to be showing.
+  const rangeRecords = await countAttendanceBetween(range.from, range.to);
+
   const params = toLinkParams(raw);
   const isFiltered =
     Boolean(dataset.scope.search || dataset.scope.employeeId || dataset.scope.departmentId) ||
@@ -118,6 +125,13 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
           overrides={{ from: range.from, to: range.to }}
           params={params}
           size="sm"
+        />
+        <span className="mx-1 hidden h-5 w-px bg-line sm:block" aria-hidden />
+        <DeleteRangeControl
+          from={range.from}
+          rangeLabel={rangeLabel}
+          recordCount={rangeRecords}
+          to={range.to}
         />
       </div>
 
@@ -253,7 +267,7 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
                       <MiniStat label="Employees involved" value={byEmployee.length} />
                       <MiniStat
                         label="Departments involved"
-                        value={byDepartment.filter((row) => row.name !== "No department").length}
+                        value={byDepartment.filter((row) => row.name !== UNTITLED_DEPARTMENT).length}
                       />
                       <MiniStat label="Events captured" value={totals.checkIns + totals.checkOuts} />
                     </div>
@@ -411,7 +425,7 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
                             {row.employeeCode}
                           </Td>
                           <Td className="hidden max-w-[12rem] truncate lg:table-cell">
-                            {row.departmentName ?? "No department"}
+                            {row.departmentName ?? UNTITLED_DEPARTMENT}
                           </Td>
                           <Td className="numeric">{row.employeeDays}</Td>
                           <Td className="numeric hidden md:table-cell">{row.presentDays}</Td>
@@ -535,7 +549,8 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
                   <p className="flex items-start gap-2 text-xs leading-relaxed text-ink-faint">
                     <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
                     A correction never overwrites the recorded events: the original check-in and
-                    check-out stay in the audit trail with the reason the administrator gave.
+                    check-out stay, and the reason the administrator gave is stored on the two
+                    events that replace them.
                   </p>
                 </>
               )}

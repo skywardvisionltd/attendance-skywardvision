@@ -57,6 +57,11 @@ Added in migration `0001` to replace the free-text label on `employees`.
 | `active` | boolean NOT NULL | default true; inactive departments stay assignable in history |
 | `created_at` / `updated_at` | timestamptz NOT NULL | |
 
+A department can be deleted, and only the department goes: `employees.department_id` is
+`ON DELETE SET NULL`, so every person in it survives the delete and reads as "Untitled" everywhere —
+a label the app puts on `department_id IS NULL`, never a row of its own. Re-creating the department
+does not put those assignments back.
+
 ## `employees`
 
 | Column | Type | Notes |
@@ -65,17 +70,23 @@ Added in migration `0001` to replace the free-text label on `employees`.
 | `employee_code` | text NOT NULL | unique index `employees_code_unique`; validated on every write |
 | `full_name` | text NOT NULL | |
 | `department` | text | **legacy** free text, kept for record preservation; `department_id` is authoritative |
-| `department_id` | uuid → `departments.id` | `ON DELETE SET NULL`, indexed; null renders as "No department" |
+| `department_id` | uuid → `departments.id` | `ON DELETE SET NULL`, indexed; null renders as "Untitled" |
 | `designation` | text | |
 | `email` | text | normalised to lowercase, no verification flow |
 | `phone` | text | |
 | `photo_url` | text | https image link, validated by `profileImageUrl`; rendered by `Avatar` and, when the profile's `photograph` visibility flag is on, on the public page and card |
 | `hire_date` | timestamp **without** tz, `mode: "string"` | a calendar date, deliberately not an instant |
-| `status` | `employee_status` (`active`\|`inactive`) NOT NULL | soft state — never a delete |
+| `status` | `employee_status` (`active`\|`inactive`) NOT NULL | the soft state, for someone kept in the roster |
 | `created_at` / `updated_at` | timestamptz NOT NULL | |
 
-Deactivating an employee is an `UPDATE`. Nothing in the app issues a destructive delete on this
-table, which is what keeps historical attendance readable.
+Deactivating an employee is an `UPDATE` and keeps every fact about them. Deleting one is now
+possible too, but only through `deleteEmployeePermanently()` in `src/server/deletion.ts` behind a
+re-typed admin password and the person's full name: that one transaction removes their sessions,
+events, credentials, public profile, slugs and live share link, then the row here. Nothing else in
+the application issues a destructive delete on this table. The counts of what goes are read while the
+rows are still there and shown in the confirmation, and the success message names the person — but
+since `audit_entries` was dropped by `0008_slow_sprite.sql` nothing in the database records that a
+delete happened at all. See §5 of [`security-guidelines.md`](security-guidelines.md).
 
 The `public_profile_token` / `public_profile_enabled` columns Phase 1 wrote here were dropped by
 `0005_square_the_professor.sql`. Public sharing state is a separate concern from the HR record, so
@@ -96,7 +107,7 @@ IS NULL`) makes that a database guarantee, not a UI convention.
 | `issued_at` | timestamptz NOT NULL | `now()` |
 | `revoked_at` | timestamptz | set to retire a credential |
 
-The plaintext token is never stored in a column and never reaches a log, an export or an audit row.
+The plaintext token is never stored in a column and never reaches a log line or an export.
 `scripts/ensure-qr-key.ts` creates `QR_CREDENTIAL_KEY` if `.env.local` lacks one.
 
 ## `attendance_sessions`
@@ -126,7 +137,10 @@ Indexes: `(employee_id, work_date)` unique, `(work_date)`, `(employee_id, check_
 ## `attendance_events`
 
 Append-only check-in / check-out log, and the record a correction or report is built from. Nothing
-updates or deletes a row here — a correction inserts a new event that points at the one it replaces.
+updates a row here — a correction inserts a new event that points at the one it replaces. Rows leave
+the table only through three of the password-gated destructive actions: the delete behind the reports
+screen, the employee delete, and the whole-site reset (§5 of
+[`security-guidelines.md`](security-guidelines.md)).
 
 | Column | Type | Notes |
 | --- | --- | --- |
@@ -143,30 +157,6 @@ updates or deletes a row here — a correction inserts a new event that points a
 
 Indexes: `(employee_id, occurred_at)` for per-employee history, `(occurred_at)` for range scans,
 `(session_id)`.
-
-## `audit_entries`
-
-Who did what to which record. Written by credential rotation, attendance corrections, account
-changes, and every Phase 4 publish / unpublish / share / revoke action.
-
-| Column | Type | Notes |
-| --- | --- | --- |
-| `id` | uuid PK | |
-| `admin_id` | uuid → `admins.id` | `ON DELETE SET NULL`; the actor |
-| `category` | `audit_event_category` NOT NULL | one of `authentication`, `admin_account`, `employee`, `department`, `qr`, `attendance`, `public_profile`, `public_directory`, `export`, `settings`, `security`, `system` — what the history screen filters on |
-| `action` | text NOT NULL | e.g. `profile.updated`, `profile.visibility_changed`, `share.revoked` |
-| `outcome` | `audit_event_outcome` NOT NULL | `success`, `failure`, `denied` or `error`; a denied or failed attempt is a row like any other |
-| `entity_type` | text NOT NULL | `employee`, `profile`, `directory`, `credential`, … |
-| `entity_id` | text NOT NULL | id of the row acted on — for a profile that is the **profile** row id, not the employee's |
-| `summary` | text NOT NULL | one human-readable line, shown in the audit page |
-| `details` | jsonb | structured after-state; carries `employeeId` so an employee's trail is findable |
-| `created_at` | timestamptz NOT NULL | `now()` |
-
-Indexes: `(entity_type, entity_id)`, `(created_at)`, `(category, created_at)` and `(admin_id,
-created_at)` — the history screen's default shape is one category or one actor, newest first — plus a
-partial `(outcome, created_at) WHERE outcome <> 'success'`, because only the non-success rows are ever
-listed on their own. `details` passes through `sanitiseDetails()` first, so the table never contains a
-token, a hash, a ciphertext component or a password.
 
 ## `share_tokens`
 
@@ -210,8 +200,10 @@ field can reach a public page by accident.
 ## `employee_slugs`
 
 The readable `/employee/<slug>` address for each person. One active row per employee
-(`employee_slugs_one_active_per_employee`), plus retired rows kept forever so a URL that was already
-shared forwards to the current address instead of breaking or being handed to someone else.
+(`employee_slugs_one_active_per_employee`), plus retired rows kept across renames so a URL that was
+already shared forwards to the current address instead of breaking or being handed to someone else.
+A rename never reissues a retired slug: an old address cannot be claimed by a second person while it
+still forwards. The only thing that removes these rows is the employee delete.
 
 | Column | Type | Notes |
 | --- | --- | --- |
@@ -220,8 +212,9 @@ shared forwards to the current address instead of breaking or being handed to so
 | `created_at` | timestamptz NOT NULL | |
 | `retired_at` | timestamptz | null while this is the address the employee answers to |
 
-The slug is not a secret: it grants nothing beyond the published public projection. A password-gated
-profile is not served at a slug at all; its gate is bound to the private share token.
+The slug is not a secret: it grants nothing beyond the published public projection. A profile with a
+gate password is served at its slug too — the readable address is a second entrance to the same gate,
+not a way around it, so a locked visitor is shown the password dialog and none of the person.
 
 ## `directory_settings`
 
@@ -250,12 +243,14 @@ Disabling stops every visitor immediately even while the share token is still va
 | `0003_phase3_qr_secrets.sql` | Phase 3: adds the sealed credential columns `token_hash`, `token_ciphertext`, `token_iv`, `token_tag` to `qr_credentials` plus `qr_credentials_token_hash_unique`. The four columns arrive `NOT NULL` with no default, which only holds on an empty table — and it was empty: after `0002` dropped the plaintext `token`, no credential could be issued until `npm run qr:key` put `QR_CREDENTIAL_KEY` in `.env.local`, so every credential in the database has been sealed from its first moment. |
 | `0004_young_blue_blade.sql` | Phase 4: creates `share_tokens`, `employee_public_profiles` and `directory_settings` with the `share_kind` and `public_profile_status` enums. Purely additive. |
 | `0005_square_the_professor.sql` | Phase 4: drops the first-pass sharing columns that the Phase 1 and 2 schema guessed at — `company_settings.public_directory_enabled`, `company_settings.public_directory_token`, `employees.public_profile_token`, `employees.public_profile_enabled` — and their indexes. Nothing else lived in them: no profile was published before `0004` existed, so no link was ever handed out from those columns. |
-| `0006_phase5_audit_history.sql` | Phase 4 close: adds the `audit_event_category` and `audit_event_outcome` enums and the `category` / `outcome` columns to `audit_entries`, backfills them from the `action` prefix each module already used (`success` is the honest backfill — nothing was recorded before unless the change happened), then tightens both to `NOT NULL` with defaults, and adds the three indexes the history screen needs. Additive; no row dropped, no column renamed. |
+| `0006_phase5_audit_history.sql` | Phase 4 close: adds the `audit_event_category` and `audit_event_outcome` enums and the `category` / `outcome` columns to `audit_entries`, backfills them from the `action` prefix each module already used (`success` is the honest backfill — nothing was recorded before unless the change happened), then tightens both to `NOT NULL` with defaults, and adds the three indexes the history screen needed at the time (see `0008` — the table, both enums and the screen are gone). Additive; no row dropped, no column renamed. |
 | `0007_cold_galactus.sql` | Improvement pass: creates `employee_slugs` with a partial unique index for one active slug per employee, backfills a unique name-based slug for every existing employee, writes the new visibility keys (`employeeCode`, `email`, `phone`) without overwriting an admin's existing choices, publishes and lists active employees, and enables the directory. Additive and guarded (`IF NOT EXISTS` / `ON CONFLICT`); no employee, attendance or profile row was deleted. |
+| `0008_slow_sprite.sql` | Owner-requested removal of the Activity History feature: `DROP TABLE "audit_entries" CASCADE` and `DROP TYPE` for `audit_event_category` and `audit_event_outcome` — the table `0002` created and `0006` extended. `CASCADE` took its one foreign key to `admins` and its five indexes with it. Nothing else was touched: no employee, attendance, credential, profile, slug or share row went, and no other table's shape changed. Whatever `audit_entries` still held on the branch is gone with it, which is the honest cost of the removal — there is no durable record of past administrative actions any more. |
 
-All eight were applied to the live Neon branch with `npm run db:migrate`, each one read before it was
-run. No table has been dropped, no column renamed, and no employee or attendance row was deleted; the
-only destructive-looking statements are the two column drops in `0005`, which held data the app had
-never read. `npm run db:generate` currently produces no pending diff, and
-`scripts/_qa_db_integrity.mts` asks 19 read-only questions of the live tables — duration arithmetic,
-orphan rows, duplicate links, unique hashes — that a drifted schema would fail.
+Nine migrations have been applied to the live Neon branch with `npm run db:migrate`, each one read
+before it was run. One table has been dropped: `audit_entries`, at the owner's request, in `0008`.
+Before that no table had been dropped and no column renamed, and the only other destructive-looking
+statements are the two column drops in `0005`, which held data the app had never read. No employee or
+attendance row was deleted by any migration. `npm run db:generate` currently produces no pending diff,
+and `scripts/_qa_db_integrity.mts` asks 17 read-only questions of the live tables — duration
+arithmetic, orphan rows, duplicate links, unique hashes — that a drifted schema would fail.

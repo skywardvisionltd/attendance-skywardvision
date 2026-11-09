@@ -13,7 +13,7 @@ loadEnv({ path: ".env.local" });
 const { createHmac } = await import("node:crypto");
 const { eq } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { admins, auditEntries } = await import("@/db/schema");
+const { admins } = await import("@/db/schema");
 const { hashPassword } = await import("@/lib/password");
 const { changePassword } = await import("@/server/account");
 
@@ -101,7 +101,6 @@ try {
   const legacy = `${legacyBody}.${createHmac("sha256", key).update(legacyBody).digest("base64url")}`;
   check("a version-less cookie reveals nothing once credentials rotated", !reveals((await page(legacy)).body));
 } finally {
-  await getDb().delete(auditEntries).where(eq(auditEntries.entityId, fixture.id));
   await getDb().delete(admins).where(eq(admins.id, fixture.id));
   const left = await getDb().select({ id: admins.id }).from(admins);
   check("fixture removed", left.length === existing.length);

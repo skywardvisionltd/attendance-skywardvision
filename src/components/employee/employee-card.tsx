@@ -4,6 +4,7 @@ import { EmployeeActions } from "@/components/employee/employee-actions";
 import { EmployeeIdentity } from "@/components/employee/employee-identity";
 import { StatusBadge } from "@/components/ui/badge";
 import { formatCalendarDate } from "@/lib/time";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import type { EmployeeRecord } from "@/server/queries";
 
 /**
@@ -31,7 +32,7 @@ export function EmployeeCard({ employee }: { employee: EmployeeRecord }) {
         {employee.departmentName ? (
           <span className="truncate text-xs font-medium text-ink-soft">{employee.departmentName}</span>
         ) : (
-          <span className="text-xs text-ink-faint">No department</span>
+          <span className="text-xs text-ink-faint">{UNTITLED_DEPARTMENT}</span>
         )}
       </div>
 

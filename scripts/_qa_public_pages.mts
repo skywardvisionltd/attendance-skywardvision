@@ -34,7 +34,6 @@ const esc = (value: string) =>
 
 // Every closed public surface shares one heading, so the specific reason lives in the detail.
 const CLOSED = "This link no longer opens";
-const UNPUBLISHED = "This employee profile is not published";
 
 async function html(path: string) {
   const response = await fetch(`${BASE}${path}`);
@@ -102,10 +101,14 @@ await profiles.saveProfileVisibility(subject.id, admin.id, {
 });
 await profiles.setDirectoryListing(subject.id, admin.id, true);
 
-const published = await profiles.publishProfile(subject.id, admin.id);
+const published = await profiles.publishProfile(subject.id);
 const profilePath = pathOf(published.url);
 
-const directoryLink = await directory.enableDirectory(admin.id);
+// A directory password left set by an administrator would gate every listing check below, so the run
+// opens the directory it is about to read. `restorePublicState` puts the stored hash back.
+await directory.setDirectoryPassword(admin.id, null);
+
+const directoryLink = await directory.enableDirectory();
 const directoryPath = pathOf(directoryLink.url);
 
 // ---------------------------------------------------------------- profile page
@@ -188,7 +191,7 @@ if (gateProfile) {
     phone: false,
     attendance: false,
   });
-  const gated = await profiles.publishProfile(gateProfile.id, admin.id);
+  const gated = await profiles.publishProfile(gateProfile.id);
   const gatedPath = pathOf(gated.url);
 
   const locked = await html(gatedPath);
@@ -232,17 +235,40 @@ if (readablePath) {
   expect("the readable address leaks no email", !subject.email || !readable.text.includes(esc(subject.email)));
   expect("the readable address leaks no phone", !subject.phone || !readable.text.includes(esc(subject.phone)));
 
-  // The readable path is not a way around the private-link gate: once the profile has a password,
-  // its slug must stop answering rather than render the same person at a second address.
+  // The readable path is a second entrance to the same gate, not a way around it: once the profile
+  // has a password the slug shows the dialog and none of the person, and the one password opens both.
   await profiles.setProfilePassword(subject.id, admin.id, "probe-share-password");
   const gatedReadable = await html(readablePath);
   expect(
-    "a password-protected profile is not served at its readable address",
-    gatedReadable.clue === CLOSED &&
-      gatedReadable.text.includes(UNPUBLISHED) &&
+    "a password-protected readable address shows the gate instead of the profile",
+    gatedReadable.clue === "password protected" &&
+      gatedReadable.text.includes("This profile is password protected") &&
       !gatedReadable.text.includes(esc(subject.name)),
   );
-  expect("the closed readable address offers no password field", !gatedReadable.text.includes('type="password"'));
+  expect("the readable gate offers a password field", gatedReadable.text.includes('type="password"'));
+
+  const [subjectLink] = await getDb()
+    .select({ tokenId: employeePublicProfiles.activeTokenId })
+    .from(employeePublicProfiles)
+    .where(eq(employeePublicProfiles.employeeId, subject.id))
+    .limit(1);
+
+  const readableRef = shareLinks.parseShareReference(
+    shareLinks.shareReference("profile", subjectLink?.tokenId ?? "", "readable"),
+  );
+  expect("the readable reference round-trips through the parser", readableRef !== null);
+
+  if (readableRef) {
+    const opened = await shareLinks.verifySharePassword(readableRef, "probe-share-password");
+    expect(
+      "the readable gate lands on the readable address, not the private link",
+      opened?.path === readablePath,
+    );
+    expect(
+      "the readable gate refuses a wrong password",
+      (await shareLinks.verifySharePassword(readableRef, "not-it")) === null,
+    );
+  }
 
   await profiles.setProfilePassword(subject.id, admin.id, null);
   expect("removing the gate reopens the readable address", (await html(readablePath)).clue === "");
@@ -251,7 +277,7 @@ if (readablePath) {
 // ---------------------------------------------------------------- closing and rotating
 
 const beforeRotation = profilePath;
-const regenerated = await profiles.regenerateProfileLink(subject.id, admin.id);
+const regenerated = await profiles.regenerateProfileLink(subject.id);
 const rotatedPath = pathOf(regenerated.url);
 
 expect("regeneration leaves the profile published", regenerated.status === "published");
@@ -262,28 +288,37 @@ expect("the old profile address stops resolving", retired.clue === CLOSED);
 const rotated = await html(rotatedPath);
 expect("the new profile address resolves", rotated.code === 200 && rotated.clue === "");
 
-await profiles.unpublishProfile(subject.id, admin.id);
+if (readablePath) {
+  // The rotation's confirm sheet tells the admin the readable address is untouched, so the claim is
+  // measured here instead of assumed: a different token behind the same slug still opens the page.
+  expect(
+    "rotating the private link leaves the readable address opening",
+    (await html(readablePath)).clue === "",
+  );
+}
+
+await profiles.unpublishProfile(subject.id);
 expect("unpublishing closes the page", (await html(rotatedPath)).clue === CLOSED);
 if (readablePath) {
   expect("unpublishing closes the readable address", (await html(readablePath)).clue === CLOSED);
 }
 
-await profiles.publishProfile(subject.id, admin.id);
+await profiles.publishProfile(subject.id);
 expect("re-publishing opens it again", (await html(rotatedPath)).clue === "");
 if (readablePath) {
   expect("re-publishing reopens the readable address", (await html(readablePath)).clue === "");
 }
 
-await profiles.revokeProfileLink(subject.id, admin.id);
+await profiles.revokeProfileLink(subject.id);
 expect("revoking the link closes the page", (await html(rotatedPath)).clue === CLOSED);
 if (readablePath) {
   expect("revoking closes the readable address", (await html(readablePath)).clue === CLOSED);
 }
 
-await directory.disableDirectory(admin.id);
+await directory.disableDirectory();
 expect("closing the directory stops its link", (await html(pathOf(directoryLink.url))).clue === CLOSED);
 
-const freshDirectory = await directory.enableDirectory(admin.id);
+const freshDirectory = await directory.enableDirectory();
 expect("re-enabling keeps the stored address", pathOf(freshDirectory.url) === directoryPath);
 expect("the directory address resolves again", (await html(pathOf(freshDirectory.url))).clue === "");
 

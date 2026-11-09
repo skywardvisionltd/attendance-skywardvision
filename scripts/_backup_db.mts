@@ -29,8 +29,8 @@ const tables = [
   "qr_credentials",
   "share_tokens",
   "employee_public_profiles",
+  "employee_slugs",
   "directory_settings",
-  "audit_entries",
 ];
 
 const dump: Record<string, unknown> = {};

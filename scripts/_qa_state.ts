@@ -72,14 +72,14 @@ export async function restorePublicState(state: PublicState, adminId: string): P
     }
 
     if (wanted.status !== now.status) {
-      if (wanted.status === "published") await profiles.publishProfile(employeeId, adminId);
-      else if (wanted.status === "draft") await profiles.unpublishProfile(employeeId, adminId);
-      else await profiles.revokeProfileLink(employeeId, adminId);
+      if (wanted.status === "published") await profiles.publishProfile(employeeId);
+      else if (wanted.status === "draft") await profiles.unpublishProfile(employeeId);
+      else await profiles.revokeProfileLink(employeeId);
     }
 
     const after = await profiles.getProfileByEmployeeId(employeeId);
     if (wanted.activeTokenId && !after?.activeTokenId) {
-      await profiles.publishProfile(employeeId, adminId);
+      await profiles.publishProfile(employeeId);
       notes.push(`the profile of ${employeeId.slice(0, 8)} was published again on a new address (its old link was revoked during the run)`);
     } else if (wanted.status === "published" && after?.activeTokenId !== wanted.activeTokenId) {
       notes.push(`the profile of ${employeeId.slice(0, 8)} is published again; the address changed, the page did not`);
@@ -91,7 +91,7 @@ export async function restorePublicState(state: PublicState, adminId: string): P
     const now = await directory.ensureDirectorySettings();
 
     if ((wanted.description ?? null) !== (now.description ?? null)) {
-      await directory.saveDirectoryDescription(adminId, wanted.description);
+      await directory.saveDirectoryDescription(wanted.description);
     }
     if (wanted.passwordHash !== now.passwordHash) {
       await getDb()
@@ -100,14 +100,14 @@ export async function restorePublicState(state: PublicState, adminId: string): P
         .where(eq(schema.directorySettings.id, now.id));
     }
     if (wanted.enabled !== now.enabled) {
-      if (wanted.enabled) await directory.enableDirectory(adminId);
-      else await directory.disableDirectory(adminId);
+      if (wanted.enabled) await directory.enableDirectory();
+      else await directory.disableDirectory();
     }
 
     const after = await directory.ensureDirectorySettings();
     if (wanted.activeTokenId && !after.activeTokenId) {
-      await directory.regenerateDirectoryLink(adminId);
-      if (wanted.enabled) await directory.enableDirectory(adminId);
+      await directory.regenerateDirectoryLink();
+      if (wanted.enabled) await directory.enableDirectory();
       notes.push("the directory got a fresh address; its old link had been revoked during the run");
     } else if (wanted.enabled && after.activeTokenId !== wanted.activeTokenId) {
       notes.push("the directory is open again on a new address");

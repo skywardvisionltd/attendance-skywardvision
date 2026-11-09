@@ -5,7 +5,7 @@ record, or touched live infrastructure. What follows is the procedure for whoeve
 measurements taken locally. The Neon branch this repository is linked to is the only database it has
 ever written to; the app has never been served from a public origin.
 
-Related: [`security-guidelines.md`](security-guidelines.md) · [`audit-logging.md`](audit-logging.md) ·
+Related: [`security-guidelines.md`](security-guidelines.md) · [`architecture.md`](architecture.md) ·
 [`testing-checklist.md`](testing-checklist.md) · [`database-schema.md`](database-schema.md)
 
 ---
@@ -16,7 +16,7 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`audit-logging.m
 | --- | --- |
 | Node ≥ 20 (the build was measured on the version in §7) | `package.json` has no engines field yet — state it in the host |
 | A Neon project and branch | `neon init` writes `.neon` and `.env.local`; both are git-ignored |
-| The eleven tables, in migration order | `drizzle/0000…0006`, applied by `npm run db:migrate` |
+| The eleven tables, in migration order | `drizzle/0000…0008`, applied by `npm run db:migrate` — `0008` drops `audit_entries`, so the set is eleven tables, not twelve |
 | Six environment variables | §2 |
 | TLS in front of the process | §5; HSTS is only sent when the proxy says `x-forwarded-proto: https` |
 | One admin account | `npm run admin:create` — there is no signup, no seed, and no default password anywhere |
@@ -24,8 +24,10 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`audit-logging.m
 ## 2. Environment
 
 `.env.local` in development, the host's secret store in production. Never commit, never paste into
-chat or an issue, never echo into a log — `src/server/log.ts` drops credential-shaped keys, and the
-probes assert no env-var value appears in any page or audit row.
+chat or an issue, never echo into a log — `src/server/log.ts` redacts credential-shaped keys before a
+line is written, and the probes assert no env-var value appears in any page they fetch. Nothing
+scans the process log itself: that guarantee is the redaction in `log.ts`, plus the fact that no
+module reads these variables into a response.
 
 | Variable | Required | What it does | If missing |
 | --- | --- | --- | --- |
@@ -103,30 +105,40 @@ Set `NODE_ENV=production` so session and grant cookies carry `Secure`.
 
 | Need | How |
 | --- | --- |
-| Before a migration or a bulk change | `npm run db:backup` → `.qa/backups/<branch>-<timestamp>.json`, all eleven tables, counts printed and no values in the console |
+| Before a migration or a bulk change | `npm run db:backup` → `.qa/backups/<branch>-<timestamp>.json`, counts printed and no values in the console. It snapshots the ten tables listed in `scripts/_backup_db.mts`, which is **not** all eleven: `employee_slugs` is missing from that list, so a snapshot is not a complete copy of the branch |
 | Point-in-time recovery | Neon's own instant restore on the branch — the supported way to go back, and the reason a restore is not a script in this repository |
 | Recovery to a new branch | Neon branch restore / `neon branches restore`, then repoint `DATABASE_URL` and restart |
 | Verifying a restore | `npm run db:backup` against the restored branch and compare the per-table counts the first backup printed |
+| Before an in-app destructive action (§5 of `security-guidelines.md`) | `npm run db:backup` first — the portal has no undo, and Neon instant restore is the only way back |
 
-Rules that survive any restore: never reset the database, never delete an employee or attendance
-record, and treat `audit_entries` as append-only (§5 of `audit-logging.md`). A restore that rolls
-back history is a business decision, not an operations shortcut.
+Rules that survive any restore: the four password-gated destructive actions are the only code that
+destroys business rows (§5 of `security-guidelines.md`), and a restore that rolls attendance back is a
+business decision, not an operations shortcut. Since `audit_entries` was dropped by `0008` there is no
+row anywhere saying a delete happened, who made it or when — so the snapshot taken beforehand, or
+Neon's own restore window, is the only account of what is being undone.
 
 ## 7. Measured locally
 
 `npm run build` and `npm run start` against this branch on 8 November 2026, production mode, Node
 v26.12.1, Next 16.4.5 (Turbopack), Windows, the linked Neon branch, one client on loopback.
 
+**These counts predate the Activity History removal and have not been re-measured.** That run still
+had `/dashboard/audit-logs`: its page, its detail screen and its CSV export are three entries of the
+36, and one of the seven export routes named below — six export routes exist now. The cold/warm
+figures kept in the table are the same run's numbers for the surfaces that survive it, copied
+unaltered; nothing here is a measurement of the build the removal produced.
+
 **Checks before the build.** `npm run typecheck` — 0 errors. `npm run lint` — silent, 0 warnings.
 
-**The build** (`.qa/build-final.log`): 1 m 26 s wall, of which 37.7 s compiling, 31.7 s type-checking
-and 2.8 s generating 29 static pages. The route table prints 32 entries — 22 partial-prerendered
-shells that stream their data from Neon (`◐`), 8 handlers rendered on demand (`ƒ`: the two API routes,
-`/api/health` and the five export/download routes), 2 fully static (`○`: `/icon.svg`, `/_not-found`).
-On disk the deployable parts are `.next/server` 52 MB and `.next/static` 1.7 MB; the 1.5 GB
+**The build** (`.qa/build-final.log`): Turbopack compiled in 4.9 s, the type check finished in 9.8 s
+and 31 static pages generated in 1.758 s. The route table prints 36 entries — 23 partial-prerendered
+shells that stream their data from Neon (`◐`), 11 handlers rendered on demand (`ƒ`: `/`, which awaits
+`connection()` so the directory gate is answered per request, the two API routes, `/api/health` and the
+seven export/download routes), 2 fully static (`○`: `/icon.svg`, `/_not-found`).
+On disk the deployable parts are `.next/server` 53 MB and `.next/static` 1.7 MB; the 2.0 GB
 `.next/dev` directory is Turbopack's development cache and never ships.
 
-**The server**: `next start -p 3112` reported `Ready in 1127ms` and settled at ~170 MB resident.
+**The server**: `next start -p 3210` reported `Ready in 486ms` and settled at ~141 MB resident.
 
 **One cold request per surface, then a warm one** (`scripts/_measure_cold.mts`, `.qa/cold-final.log`).
 Share addresses are opened by the script for the run and closed again afterwards, so the table names
@@ -142,11 +154,9 @@ the routes rather than the links:
 | `/directory/<token>` | 884 ms | 832 ms | 200 | 33 KB |
 | `/dashboard` | 1099 ms | 1138 ms | 200 | 127 KB |
 | `/dashboard/employees` | 879 ms | 904 ms | 200 | 116 KB |
-| `/dashboard/audit-logs` | 927 ms | 1025 ms | 200 | 249 KB |
 | employee card PDF | 2207 ms | 1735 ms | 200 | 33 KB |
 | public profile PDF | 2321 ms | 2277 ms | 200 | 26 KB |
 | attendance history CSV | 1300 ms | 1304 ms | 200 | 0.3 KB |
-| activity history CSV (1 266 audit rows) | 2673 ms | 1546 ms | 200 | 347 KB |
 | report CSV | 1072 ms | 1037 ms | 200 | 1 KB |
 | public attendance PDF | 1835 ms | 1504 ms | 200 | 26 KB |
 

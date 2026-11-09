@@ -1,5 +1,5 @@
 import "server-only";
-import { recordAudit } from "@/server/audit";
+import { logInfo } from "@/server/log";
 import { pdfBuffer } from "@/server/exports/document";
 import type { ExportReport } from "@/server/exports/report-tables";
 import { attachmentHeader, csvResponse, toCsv } from "@/server/exports/csv";
@@ -68,10 +68,13 @@ export function pdfResponse(filename: string, body: Buffer): Response {
 }
 
 /**
- * Every file that leaves the portal is a disclosure, so every download is written to the history
- * before the bytes are returned: which report, which format, which window, and the record it was
- * about. Nothing personal from the file itself is copied into the entry — the row counts are enough
- * to see what went out.
+ * Every file that leaves the portal is a disclosure, so every download is written to the process
+ * log before the bytes are returned: which report, which format, which record it was about and the
+ * window it covered. Nothing personal from the file itself reaches the log — the row counts and the
+ * window are enough to see what went out.
+ *
+ * `adminName` and `summary` exist for the callers' sake: they describe the file in the admin's own
+ * words, and neither belongs in a deployment log.
  */
 export async function recordExport(input: {
   adminId: string;
@@ -82,13 +85,17 @@ export async function recordExport(input: {
   summary: string;
   details?: Record<string, unknown>;
 }): Promise<void> {
-  await recordAudit({
-    adminId: input.adminId,
-    category: "export",
+  const context: Record<string, string | number | boolean> = {
     action: `export.${input.kind}.${input.format}`,
-    entityType: input.kind,
-    entityId: input.entityId,
-    summary: `${input.adminName} downloaded ${input.summary} (${input.format.toUpperCase()}).`,
-    details: { format: input.format, ...(input.details ?? {}) },
-  });
+    entity_id: input.entityId,
+    admin_id: input.adminId,
+  };
+
+  for (const [key, value] of Object.entries(input.details ?? {})) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      context[key] = value;
+    }
+  }
+
+  logInfo("export.downloaded", context);
 }

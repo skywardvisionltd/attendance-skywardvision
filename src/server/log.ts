@@ -1,17 +1,16 @@
 import "server-only";
 
 /**
- * Operational logging, deliberately separate from `server/audit.ts`.
+ * Operational logging: the record the deployment keeps, as opposed to the record the company keeps.
  *
- * Audit entries are a business record — who changed what, kept for the company. These lines are
- * for whoever runs the deployment: a database that stopped answering, an export that threw, a
- * configuration that is missing. They go to the process log as one JSON object per line and they
- * carry no secrets: any value under a credential-shaped key is dropped before it is serialised, and
- * an `Error` is reduced to its name and message so a stack trace containing a connection string
+ * These lines are for whoever runs the deployment: a database that stopped answering, an export that
+ * threw, a configuration that is missing. They go to the process log as one JSON object per line and
+ * they carry no secrets: any value under a credential-shaped key is dropped before it is serialised,
+ * and an `Error` is reduced to its name and message so a stack trace containing a connection string
  * never reaches the log.
  *
  * No external monitoring provider is configured. `emit` below is the single place one would attach;
- * see the operational half of `docs/audit-logging.md`.
+ * see `docs/architecture.md`.
  */
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "critical";
@@ -30,7 +29,7 @@ function threshold(): number {
   return LEVEL_ORDER[(configured as LogLevel) ?? "info"] ?? LEVEL_ORDER.info;
 }
 
-/** `false` only when a deployment wants the process log clean; audit entries keep working. */
+/** `false` only when a deployment wants the process log clean. */
 function enabled(): boolean {
   return process.env.LOG_ENABLED !== "0";
 }
@@ -99,14 +98,4 @@ export const logError = (message: string, context?: Record<string, unknown>): vo
   emit("error", message, context);
 export const logCritical = (message: string, context?: Record<string, unknown>): void =>
   emit("critical", message, context);
-
-/**
- * The one place an unexpected throw is turned into both a log line and a safe sentence. Nothing
- * here is echoed to the browser: `error.tsx` renders its own generic copy, and the details stay in
- * the process log where the deployment can read them.
- */
-export function reportUnexpected(where: string, error: unknown): string {
-  logCritical("app.unexpected_error", { where, error });
-  return "Something went wrong while the portal handled that. Nothing was saved.";
-}
 

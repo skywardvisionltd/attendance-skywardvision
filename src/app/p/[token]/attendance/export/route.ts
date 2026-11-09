@@ -45,8 +45,8 @@ export async function GET(
   const document = await buildPublicSummaryDocument(profile, period);
   if (!document) return NextResponse.redirect(new URL(summaryPath, url), 307);
 
-  // Deliberately not an audit entry: whoever holds the link could otherwise write a history row on
-  // every request. The process log carries it, and the admin's own downloads are audited.
+  // Deliberately a log line and not a database write: whoever holds the link could otherwise grow
+  // a row for every request. The process log carries it.
   logInfo("public.summary_downloaded", { profileId: access.profileId, period });
 
   const slug = (profile.displayName ?? "attendance").replace(/[^A-Za-z0-9._-]/g, "-");

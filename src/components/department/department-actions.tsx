@@ -3,13 +3,15 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useActionState } from "react";
-import { Building2, Pencil, Power, UserRound } from "lucide-react";
+import { Building2, Pencil, Power, Trash2, UserRound } from "lucide-react";
 import { ActionMenu, type MenuItem } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/field";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import {
   createDepartmentAction,
+  deleteDepartmentAction,
   renameDepartmentAction,
   setDepartmentActiveAction,
 } from "@/server/actions/departments";
@@ -54,10 +56,16 @@ export function DepartmentRowActions({ department }: { department: Department })
   const router = useRouter();
   const [renaming, setRenaming] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [pending, startTransition] = useTransition();
 
   const [state, formAction, saving] = useActionState<FormState, FormData>(
     renameDepartmentAction,
+    { ok: false },
+  );
+
+  const [removeState, removeAction, removingPending] = useActionState<FormState, FormData>(
+    deleteDepartmentAction,
     { ok: false },
   );
 
@@ -81,6 +89,13 @@ export function DepartmentRowActions({ department }: { department: Department })
       icon: Power,
       tone: department.active ? "danger" : "default",
       onSelect: () => setToggling(true),
+    },
+    {
+      kind: "action",
+      label: "Delete department",
+      icon: Trash2,
+      tone: "danger",
+      onSelect: () => setRemoving(true),
     },
   ];
 
@@ -166,6 +181,63 @@ export function DepartmentRowActions({ department }: { department: Department })
         open={toggling}
         title={department.active ? "Deactivate this department?" : "Activate this department?"}
       />
+
+      <ConfirmDialog
+        description={
+          <>
+            <span className="font-semibold text-navy">{department.name}</span> is removed from the
+            department list.{" "}
+            {department.employeeCount === 0 ? (
+              <>No employee is assigned to it, so nothing else changes.</>
+            ) : (
+              <>
+                The {department.employeeCount} employee
+                {department.employeeCount === 1 ? "" : "s"} in it{" "}
+                {department.employeeCount === 1 ? "stays" : "stay"} on the roster with all of their
+                attendance, and {department.employeeCount === 1 ? "is" : "are"} listed under{" "}
+                <span className="font-semibold text-navy">{UNTITLED_DEPARTMENT}</span> from then on.
+                Recreating the department will not put those assignments back.
+              </>
+            )}
+          </>
+        }
+        footer={null}
+        onClose={() => setRemoving(false)}
+        open={removing}
+        title={`Delete ${department.name}?`}
+      >
+        <form action={removeAction} className="flex flex-col gap-4">
+          <input name="id" type="hidden" value={department.id} />
+          <Field
+            errors={removeState.errors?.password ?? removeState.errors?.form}
+            htmlFor={`delete-department-${department.id}`}
+            hint="Required because the department memberships cannot be restored."
+            label="Your password"
+            required
+          >
+            <Input
+              autoComplete="current-password"
+              id={`delete-department-${department.id}`}
+              invalid={Boolean(removeState.errors?.password)}
+              name="password"
+              type="password"
+            />
+          </Field>
+          {removeState.ok === false && removeState.message ? (
+            <p className="text-xs font-medium text-negative" role="alert">
+              {removeState.message}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button onClick={() => setRemoving(false)} size="sm" variant="secondary">
+              Cancel
+            </Button>
+            <Button disabled={removingPending} size="sm" type="submit" variant="danger">
+              {removingPending ? "Deleting…" : "Delete department"}
+            </Button>
+          </div>
+        </form>
+      </ConfirmDialog>
     </>
   );
 }

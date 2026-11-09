@@ -26,7 +26,7 @@ phase status before starting work.
 | Create the QR sealing key | `npm run qr:key` |
 | Create the share-link sealing key | `npm run share:key` |
 | QA suites against the real branch | `NODE_OPTIONS="--conditions=react-server" npx tsx scripts/_test_<flow>.mts` · `... scripts/_qa_<area>.mts` |
-| Browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`) | run **one at a time** — each opens its own Chrome debug port and refuses to start if it already answers; two of them in one browser measure each other's pages |
+| Browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`, `_qa_owner_pass`) | run **one at a time** — each opens its own Chrome debug port and refuses to start if it already answers; two of them in one browser measure each other's pages |
 | All thirteen non-browser suites | `node scripts/_qa_regression.mts` — **one run at a time**: the suites share the live rows, so two overlapping runs report failures neither caused |
 
 Never redirect the dev server's output to a file inside the project tree (`npm run dev > .qa/dev.log`).
@@ -80,25 +80,59 @@ be cached. Synchronous IO such as `new Date()` during prerender fails the build 
 
 ## Public sharing rules
 
-- Raw share tokens, QR credential secrets and passwords never appear in chat, logs, client payloads
-  or `audit_entries` details. Only the server renders an address, and only into the admin's own page.
+- Raw share tokens, QR credential secrets and passwords never appear in chat, logs or client
+  payloads. Only the server renders an address, and only into the admin's own page.
 - A public page renders only what `src/server/public-profile.ts` hands it. Never read `employees`
   from a public route.
 - Attendance QR credentials and public profile tokens stay independent: different tables, different
   sealing keys, and neither flow consults the other.
-- Never reset the Neon database and never delete an employee or attendance record.
+- `/employee/<slug>` and `/p/<token>` are two entrances to one gate — same password, same
+  `share_tokens` row, same unlock cookie. A locked entrance renders the dialog and none of the
+  person, and where a visitor who passes is sent is rebuilt from stored rows, never from the form.
 
-## Security and audit
+## Destructive actions
+
+The owner authorised four in November 2026. They are irreversible, so each is deliberately hard to
+fire; nothing else in the app may delete a business row.
+
+- **Employee delete** removes the person and everything they own: attendance sessions and events,
+  QR credentials, the public profile, every slug they ever held and the live share-link row.
+- **Department delete** removes the department only. The `ON DELETE SET NULL` key leaves every
+  person alive and unassigned, which the UI reports as `UNTITLED_DEPARTMENT`
+  (`src/lib/department-label.ts`) — a display label, not a row.
+- **Reports delete** removes the attendance in the filtered date range for the whole company, not
+  only for the filtered people; say so in the confirmation and cap the span in the action.
+- **Reset the site** empties employees, departments, attendance, credentials, profiles, slugs and
+  share links. The admin account, `company_settings` and `directory_settings` survive — without them
+  there is no way back in.
+
+Every one of them:
+
+- Destructive SQL lives only in `src/server/deletion.ts` and runs through `runInTransaction()` in
+  `src/db/client.ts`. The HTTP driver gives every other call its own implicit transaction, so a
+  multi-table delete hand-rolled elsewhere is not atomic.
+- `confirmAdminPassword()` (`src/server/confirm-password.ts`) re-checks the admin password — plus a
+  typed full name for the employee delete — **before** a single row is destroyed. A refusal is a
+  `admin.confirm_failed` line in the process log and a refusal message on screen.
+- There is no history table any more, so nothing records what a delete removed. Count the rows
+  first and state the counts in the confirmation dialog; that sentence is the only account the
+  owner gets.
+- No script or harness may call `resetCompanyData()`; it would empty the branch it runs against.
+- `npm run db:backup` snapshots every table to `.qa/backups/` first. It is the only way back, and
+  the app offers no undo.
+
+## Security and logging
 
 - Every sensitive write calls `requireAdmin()` (or resolves the share token) **inside the code that
   reads or changes the data**, not only in a layout: a `<Suspense>` child can stream before the
   page's check resolves.
-- Every administrative write goes through `recordAudit()` in `src/server/audit.ts`, the only writer
-  of `audit_entries`. The trail is append-only — no feature edits or deletes a row, and a fixture
-  cleanup in `scripts/` deletes only rows its own probe created.
+- `src/server/log.ts` is the only logging: one JSON object per line to the process log, used for
+  refusals and failures an operator would want to see (`auth.*`, `qr.*`, `share.*`,
+  `admin.confirm_failed`, `export.downloaded`). It is not a business record — the portal no longer
+  keeps one for who changed what.
 - Secrets never travel: no raw token, hash, sealed ciphertext, password or connection string in a
-  client payload, an operational log line or `audit_entries.details`. `sanitiseDetails()` is the
-  last gate and is not a licence to pass a secret in the first place.
+  client payload or a log line. `log.ts` redacts credential-shaped keys as the last gate and that is
+  not a licence to pass a secret in the first place.
 - Security headers are set once in `next.config.ts`; test them against the running server, not by
   reading the config.
 - `docs/security-guidelines.md` records the threat model and, as importantly, what has **not** been

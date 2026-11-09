@@ -11,7 +11,7 @@ import type { FormState } from "@/server/actions/auth";
 type Mode = "regenerate" | "revoke";
 
 /**
- * Both actions write straight to Neon and are audited, so the panel re-reads afterwards instead
+ * Both actions write straight to Neon, so the panel re-reads afterwards instead
  * of guessing what the new state looks like. Neither one is reversible from the UI on purpose:
  * once a card stops working, only a fresh credential replaces it.
  */
@@ -96,8 +96,8 @@ export function QrCredentialActions({
           confirming === "revoke" ? (
             <>
               The credential printed for <span className="font-semibold text-navy">{employeeName}</span>{" "}
-              stops being accepted by the scanner immediately. Nothing is deleted: the issue and
-              revoke history stays in the database.
+              stops being accepted by the scanner immediately. Nothing is deleted: the credential row
+              stays with the date it was revoked.
             </>
           ) : (
             <>

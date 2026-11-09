@@ -9,8 +9,8 @@ const initialState: MarkState = { ok: false };
 
 /**
  * Manual correction for one stored session. The original events are never deleted: the server
- * appends two superseding events that point back at what they replace, and the reason is written
- * to the audit trail, so the panel asks for it before it will save anything.
+ * appends two superseding events that point back at what they replace and carry the reason on the
+ * row itself, so the panel asks for it before it will save anything.
  */
 export function CorrectSessionForm({
   sessionId,

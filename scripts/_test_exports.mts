@@ -18,8 +18,53 @@ const problems: string[] = [];
 const settings = await getSettings();
 const now = new Date();
 const today = companyDayOf(settings.timezone, now);
-const from = firstOfMonth(today);
-const to = today;
+
+// The window is the month of the newest day the database actually holds, not the current month: on
+// the first working day of a month the live rows are all older, and an empty sample would leave the
+// hostile-value checks below with nothing to build a row from.
+const { executeRows, getDb } = await import("@/db/client");
+const { eq, sql } = await import("drizzle-orm");
+const { attendanceSessions, employees } = await import("@/db/schema");
+
+const PROBE_DAY = "2019-01-15";
+const [newest] = await executeRows<{ day: string | null }>(
+  sql`select to_char(max("work_date"), 'YYYY-MM-DD') as day from "attendance_sessions"`,
+);
+
+/**
+ * On a branch where nothing has been recorded yet, the checks below still need a row the export
+ * builders can put a hostile value into, so one session is written here and deleted at the end. It
+ * belongs to a real employee on a date the company has never traded on, and nothing else reads it.
+ */
+let probe: { id: string } | null = null;
+let to = newest?.day ?? today;
+if (newest?.day === null) {
+  const [person] = await getDb()
+    .select({ id: employees.id })
+    .from(employees)
+    .where(eq(employees.status, "active"))
+    .limit(1);
+  if (person) {
+    const [row] = await executeRows<{ id: string }>(sql`
+      INSERT INTO "attendance_sessions" (
+        "employee_id", "work_date", "check_in_at", "check_out_at", "duration_seconds", "status", "source"
+      )
+      VALUES (
+        ${person.id}::uuid, ${PROBE_DAY}::date,
+        ${PROBE_DAY}::timestamptz + interval '9 hours',
+        ${PROBE_DAY}::timestamptz + interval '17 hours',
+        28800, 'complete', 'manual'
+      )
+      RETURNING "id"
+    `);
+    probe = row ?? null;
+    to = PROBE_DAY;
+  } else {
+    problems.push("no employee on the branch, so the export builders had nothing to export");
+  }
+}
+
+const from = firstOfMonth(to);
 
 const sessions = await listAttendanceSessions(
   settings,
@@ -30,7 +75,11 @@ const sessions = await listAttendanceSessions(
   now,
 );
 
-if (sessions.length === 0) problems.push("no attendance rows in the database: nothing was proven");
+if (sessions.length === 0) {
+  problems.push("no attendance row to export, so the format checks proved nothing");
+  console.log(`FAILED:\n  ${problems.join("\n  ")}`);
+  process.exit(1);
+}
 
 /** Only the fields the export builders read, filled with the real rows above. */
 const dataset = {
@@ -195,5 +244,10 @@ else {
 const empty = buildCompanyReport({ ...dataset, matching: [], sessions: [] } as ReportDataset);
 check("empty report", empty);
 await buffers("empty", empty);
+
+if (probe) {
+  await getDb().delete(attendanceSessions).where(eq(attendanceSessions.id, probe.id));
+  console.log("probe session removed again");
+}
 
 console.log(problems.length ? `FAILED:\n  ${problems.join("\n  ")}` : "EXPORT FORMAT CHECKS PASSED");

@@ -40,7 +40,7 @@ npm install
 | `SHARE_TOKEN_KEY` | AES-256 key that seals public share tokens; `npm run share:key` writes one |
 | `APP_URL` | optional. The absolute origin share links are built on — set it in production, defaults to the request origin in dev |
 | `LOG_LEVEL` | optional. Operational log threshold, `debug` · `info` (default) · `warn` · `error` · `critical` |
-| `LOG_ENABLED` | optional. `0` silences the operational log; audit entries keep working |
+| `LOG_ENABLED` | optional. `0` silences the operational log |
 
 Never paste these values into chat, logs, or a committed file. The two sealing keys are separate on
 purpose: a public profile link and an attendance QR are two different kinds of access.
@@ -68,7 +68,7 @@ created, and the password is stored as a scrypt hash.
 | Create an admin | `npm run admin:create -- <email> <password> <name>` |
 | Ensure the QR sealing key | `npm run qr:key` |
 | Ensure the share-link sealing key | `npm run share:key` |
-| Run one QA suite | `NODE_OPTIONS="--conditions=react-server" npx tsx scripts/_test_<flow>.mts` — and the three browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`) strictly one at a time, they share a Chrome debug port |
+| Run one QA suite | `NODE_OPTIONS="--conditions=react-server" npx tsx scripts/_test_<flow>.mts` — and the four browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`, `_qa_owner_pass`) strictly one at a time, they share a Chrome debug port |
 | Run all thirteen non-browser suites | `node scripts/_qa_regression.mts` — one run at a time; the suites write to the same live rows |
 
 ## What the admin can do
@@ -77,7 +77,9 @@ created, and the password is stored as a scrypt hash.
   activity feed and roster sections.
 - **Employees** — search, filter by status and department, sort, paginate; add and edit records with
   validated forms; open a profile with live attendance for today and history; activate or deactivate
-  behind a confirmation. Records are never hard-deleted.
+  behind a confirmation. Deleting a person is permanent and takes their attendance, QR credential,
+  public profile, addresses and share link with them, so it asks for the admin password and the
+  person's typed full name first.
 - **QR scanner** — `/dashboard/scanner` checks people in and out. Choose the CHECK-IN or CHECK-OUT
   tab first; the selected tab decides what the scan records and never switches by itself. A scan
   opens a confirmation with the employee's details and a single approve button — nothing is written
@@ -85,11 +87,12 @@ created, and the password is stored as a scrypt hash.
   the manual search follows the same selected mode.
 - **Attendance** — any date window, filtered by employee, department or status, with totals and a
   per-employee-day table (cards on mobile). A wrong entry is corrected, not edited: the correction
-  appends a superseding event with a reason and stays in the audit trail.
+  appends a superseding event with the reason the admin gave, and the earlier events stay.
 - **Reports** — the same window aggregated by day, department and employee, exportable as CSV, XLSX
-  or PDF; the same for one employee's window.
+  or PDF; the same for one employee's window. Attendance in a date window can be deleted for the
+  whole company, which states how many days it will remove and asks for the admin password.
 - **Departments** — create, rename, activate/deactivate, search, and see how many employees sit in
-  each.
+  each. Deleting one removes the department only: its people stay, listed under `Untitled`.
 - **Public profiles** — per employee: a per-field visibility map (name, photograph, employee code,
   designation, department, email, phone, attendance), an optional password, publish / unpublish, and
   a readable `/employee/<name>` address plus a revocable `/p/<token>` link. Contact details and
@@ -102,11 +105,13 @@ created, and the password is stored as a scrypt hash.
   a centred QR and no employment-status pill (that stays in the admin record).
 - **Settings** — company name, timezone, standard check-in/out, late grace and working days; the
   admin account screen for username, name and password. Changing the password signs out every
-  device.
-- **Activity history** — `/dashboard/audit-logs`: every administrative action with who did it, which
-  record it touched and what came of it. Filter by category, outcome, administrator, text and date,
-  page through it, open one event for the full sanitised detail, and export the same filtered view to
-  CSV — a download the history itself records.
+  device. A reset empties every employee and every record built from them while keeping the account,
+  these settings and the directory configuration, so the portal stays sign-in-able.
+
+Nothing keeps a history of administrative changes: the activity history screen and its table were
+removed at the owner's request in November 2026, so a delete is reported on screen at the moment it
+happens and nowhere afterwards. The process log keeps refusals and failures for whoever runs the
+deployment.
 
 Every figure on screen comes from a query against Neon. Where nothing has been recorded, the UI says
 so instead of showing invented numbers.
@@ -128,8 +133,7 @@ only file a photograph can come from is a public URL the server fetches under th
 `docs/security-guidelines.md` §10. There is one admin role and no per-person permissions, no 2FA, and
 no session list to revoke individually — changing the password is what signs everyone out. The sign-in
 throttle is per process, so a deployment with more than one instance needs a limiter at the edge as
-well. There is no retention job for the audit trail: history is kept until an operator decides
-otherwise. Deploying for real is a documented procedure in `docs/deployment.md`, and it has been
+well. Deploying for real is a documented procedure in `docs/deployment.md`, and it has been
 prepared but not performed — nothing here is published.
 
 ## Documentation
@@ -141,7 +145,6 @@ prepared but not performed — nothing here is published.
 | [`docs/folder-structure.md`](docs/folder-structure.md) | the tree and where a change belongs |
 | [`docs/phase-roadmap.md`](docs/phase-roadmap.md) | phase status and what each phase can rely on |
 | [`docs/security-guidelines.md`](docs/security-guidelines.md) | threat model, auth, tokens, headers, gates and what is unproven |
-| [`docs/audit-logging.md`](docs/audit-logging.md) | the audit trail: categories, guarantees, retention and the history screen |
 | [`docs/deployment.md`](docs/deployment.md) | environment, migrations, metrics and the go-live checklist |
 | [`docs/testing-checklist.md`](docs/testing-checklist.md) | every suite, what it proves and its latest real result |
 | [`PROJECT_PLAN.md`](PROJECT_PLAN.md) | scope and the working agreement |

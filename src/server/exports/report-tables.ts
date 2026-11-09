@@ -5,6 +5,7 @@ import {
   type ReportDataset,
 } from "@/server/reports/dataset";
 import { formatClock, formatDuration } from "@/lib/time";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { SESSION_STATUS_LABEL } from "@/server/queries/attendance";
 
 export type ExportColumn = {
@@ -57,7 +58,7 @@ function meta(dataset: ReportDataset, subtitle: string): Pick<ExportReport, "sub
         ? [
             { label: "Employee", value: `${subject.fullName} · ${subject.employeeCode}` },
             { label: "Designation", value: subject.designation ?? "Not recorded" },
-            { label: "Department", value: subject.departmentName ?? "No department" },
+            { label: "Department", value: subject.departmentName ?? UNTITLED_DEPARTMENT },
           ]
         : []),
       ...scopeLabels(dataset).filter((line) => !(subject && line.label === "Employee")),
@@ -119,7 +120,7 @@ function employeeTable(dataset: ReportDataset): ExportTable {
       row.employeeCode,
       row.employeeName,
       row.designation,
-      row.departmentName ?? "No department",
+      row.departmentName ?? UNTITLED_DEPARTMENT,
       row.employeeDays,
       row.presentDays,
       row.completedSessions,

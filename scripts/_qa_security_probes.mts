@@ -24,7 +24,6 @@ const { asc, eq, inArray, sql } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
 const {
   admins,
-  auditEntries,
   directorySettings,
   employees,
   employeePublicProfiles,
@@ -94,7 +93,21 @@ async function read(path: string, headers: Record<string, string> = auth) {
 }
 
 /** Strings that only ever appear in authenticated admin output. */
-const LEAKY = /Events in history|employee_code|Check-in recorded|duration_seconds|Skyward Vision Administrator|password_hash/;
+const LEAKY = /employee_code|Check-in recorded|duration_seconds|Skyward Vision Administrator|password_hash/;
+
+/**
+ * The markers above are prose, so a real roster value is the second detector: one name off the
+ * employee table is admin data that must never reach a page the visitor is not authorised to read.
+ * Without it the cookie probes below would be asserting against a pattern nothing can ever match.
+ * The roster's default sort is by name, so the first name in that order is on the first page.
+ */
+const [rosterSample] = await getDb()
+  .select({ fullName: employees.fullName })
+  .from(employees)
+  .orderBy(asc(employees.fullName))
+  .limit(1);
+const sampleName = rosterSample?.fullName ?? "";
+const reveals = (text: string) => LEAKY.test(text) || (sampleName.length > 0 && text.includes(sampleName));
 
 /**
  * A closed share link is answered inside the page rather than with a 404 — see the comment on
@@ -160,32 +173,37 @@ expect("the stored hash holds no guessable password", admin.hash.length > 32 && 
 const forged = `sv_session=${Buffer.from(
   JSON.stringify({ adminId: admin.id, expiresAt: Date.now() + 600_000, ver: admin.ver }),
 ).toString("base64url")}.${createHmac("sha256", "the-wrong-secret").update("x").digest("base64url")}`;
-const forgedPage = await read("/dashboard/audit-logs", { Cookie: forged });
-expect("a cookie signed with another secret opens nothing", !LEAKY.test(forgedPage.text), `status ${forgedPage.code}`);
+const forgedPage = await read("/dashboard/employees", { Cookie: forged });
+expect("a cookie signed with another secret opens nothing", !reveals(forgedPage.text), `status ${forgedPage.code}`);
 
 const [sealBody, sealTag] = sessionCookie().split(".");
 const tampered = `sv_session=${sealBody.slice(0, -2)}xx.${sealTag}`;
 const tamperedPage = await read("/dashboard", { Cookie: tampered });
-expect("editing the payload after the seal opens nothing", !LEAKY.test(tamperedPage.text), `status ${tamperedPage.code}`);
+expect("editing the payload after the seal opens nothing", !reveals(tamperedPage.text), `status ${tamperedPage.code}`);
 
 const ghostPage = await read("/dashboard", { Cookie: sessionCookie(10, admin.ver, randomUUID()) });
-expect("a cookie naming an admin who does not exist opens nothing", !LEAKY.test(ghostPage.text), `status ${ghostPage.code}`);
+expect("a cookie naming an admin who does not exist opens nothing", !reveals(ghostPage.text), `status ${ghostPage.code}`);
 
-const expired = await read("/dashboard/audit-logs", { Cookie: sessionCookie(-5) });
-expect("an expired cookie opens nothing", !LEAKY.test(expired.text), `status ${expired.code}`);
+const expired = await read("/dashboard/reports", { Cookie: sessionCookie(-5) });
+expect("an expired cookie opens nothing", !reveals(expired.text), `status ${expired.code}`);
 
 const staleVersion = await read("/dashboard/employees", { Cookie: sessionCookie(10, admin.ver + 7) });
-expect("a cookie issued before a credential change opens nothing", !LEAKY.test(staleVersion.text), `status ${staleVersion.code}`);
+expect("a cookie issued before a credential change opens nothing", !reveals(staleVersion.text), `status ${staleVersion.code}`);
 
 const unsigned = await read("/dashboard", { Cookie: "sv_session=not-a-seal" });
-expect("a malformed cookie opens nothing", !LEAKY.test(unsigned.text), `status ${unsigned.code}`);
+expect("a malformed cookie opens nothing", !reveals(unsigned.text), `status ${unsigned.code}`);
 
 const crossAdmin = createHash("sha256").update(admin.id).digest("base64url");
 const swapped = await read("/dashboard", { Cookie: `sv_session=${crossAdmin}.${crossAdmin}` });
-expect("a hash of a real id is not a session", !LEAKY.test(swapped.text), `status ${swapped.code}`);
+expect("a hash of a real id is not a session", !reveals(swapped.text), `status ${swapped.code}`);
 
-const live = await read("/dashboard/audit-logs");
-expect("a correctly sealed cookie does open the history", LEAKY.test(live.text), `status ${live.code}`);
+// Calibration for every probe above: the same detector must fire on a page the seal does open.
+if (sampleName) {
+  const live = await read("/dashboard/employees");
+  expect("a correctly sealed cookie does open the roster", reveals(live.text), `status ${live.code}`);
+} else {
+  console.log("skip  no employee on the branch, so the cookie probes have no calibration value");
+}
 
 // Failed sign-ins are counted, blocked, and eventually forgotten.
 const t0 = Date.now();
@@ -215,8 +233,6 @@ const ADMIN_READS = [
   "/dashboard/public-profiles",
   "/dashboard/settings",
   "/dashboard/settings/account",
-  "/dashboard/audit-logs",
-  "/dashboard/audit-logs/export",
   "/dashboard/scanner",
   "/api/employees/search?q=SV",
 ];
@@ -225,16 +241,16 @@ for (const path of ADMIN_READS) {
   const anonymousBody = await anonymous.text();
   expect(
     `anonymous cannot read ${path}`,
-    anonymous.status >= 300 || !LEAKY.test(anonymousBody),
-    `status ${anonymous.status}, leaky ${LEAKY.test(anonymousBody)}`,
+    anonymous.status >= 300 || !reveals(anonymousBody),
+    `status ${anonymous.status}, leaky ${reveals(anonymousBody)}`,
   );
 
   const forgedResponse = await fetch(`${BASE}${path}`, { headers: { Cookie: forged }, redirect: "manual" });
   const forgedBody = await forgedResponse.text();
   expect(
     `a forged cookie cannot read ${path}`,
-    forgedResponse.status >= 300 || !LEAKY.test(forgedBody),
-    `status ${forgedResponse.status}, leaky ${LEAKY.test(forgedBody)}`,
+    forgedResponse.status >= 300 || !reveals(forgedBody),
+    `status ${forgedResponse.status}, leaky ${reveals(forgedBody)}`,
   );
 }
 
@@ -246,8 +262,8 @@ for (const nasty of ["%27%20or%201%3D1", "..%2F..%2Fetc%2Fpasswd", "00000000-000
   expect(`a hostile path segment ${nasty} is not a 500`, probe.code < 500, `status ${probe.code}`);
 }
 for (const nasty of ["1%20or%201%3D1", "%2527%2520OR%25201%3D1", "%3Cscript%3E", "99999999999999999999"]) {
-  const probe = await read(`/dashboard/audit-logs?id=${nasty}&page=${nasty}&pageSize=${nasty}`);
-  expect(`a hostile query value ${nasty} still renders the history`, probe.code < 500, `status ${probe.code}`);
+  const probe = await read(`/dashboard/employees?q=${nasty}&page=${nasty}`);
+  expect(`a hostile query value ${nasty} still renders the roster`, probe.code < 500, `status ${probe.code}`);
 }
 
 // ------------------------------------------------------ 3C + 3D: privacy of people who are hidden
@@ -419,10 +435,10 @@ if (published[0]?.tokenId) {
     );
   }
 
-  await profiles.unpublishProfile(employeeId, admin.id);
+  await profiles.unpublishProfile(employeeId);
   expectClosed("unpublishing stops the very next request", await read(`/p/${token}`, {}), words);
 
-  const republished = await profiles.publishProfile(employeeId, admin.id);
+  const republished = await profiles.publishProfile(employeeId);
   const afterRepublish = await read(`/p/${token}`, {});
   expect(
     "publishing again reopens the address it already had",
@@ -430,11 +446,11 @@ if (published[0]?.tokenId) {
     `${republished.url.slice(-12)} / status ${afterRepublish.code}`,
   );
 
-  await profiles.revokeProfileLink(employeeId, admin.id);
+  await profiles.revokeProfileLink(employeeId);
   revokedAddress = token;
   expectClosed("a revoked link stops opening on the next request", await read(`/p/${token}`, {}), words);
 
-  const restored = await profiles.publishProfile(employeeId, admin.id);
+  const restored = await profiles.publishProfile(employeeId);
   const freshToken = restored.url.replace(`${BASE}/p/`, "");
   const reopened = await read(`/p/${freshToken}`, {});
   expect(
@@ -458,10 +474,10 @@ if (dir?.enabled && dir.activeTokenId) {
     `status ${openBefore.code}`,
   );
 
-  await directory.disableDirectory(admin.id);
+  await directory.disableDirectory();
   expectClosed("closing the directory stops the next request", await read(`/directory/${dirToken}`, {}), listedNames);
 
-  const again = await directory.enableDirectory(admin.id);
+  const again = await directory.enableDirectory();
   const openAfter = await read(`/directory/${dirToken}`, {});
   expect(
     "reopening reuses the same address, so the printed link still works",
@@ -474,7 +490,7 @@ if (dir?.enabled && dir.activeTokenId) {
 
 // --------------------------------------------- 3G: injection attempts through the query string
 const INJECTIONS = [
-  "'; drop table \"audit_entries\"; --",
+  "'; drop table \"employees\"; --",
   "1 or 1=1",
   "<script>alert(1)</script>",
   "javascript:alert(1)",
@@ -485,12 +501,12 @@ const INJECTIONS = [
 ];
 const secretHashes = [...shareRows.map((row) => row.hash), ...credentialRows.map((row) => row.hash)];
 for (const attack of INJECTIONS) {
-  const probe = await read(`/dashboard/audit-logs?q=${encodeURIComponent(attack)}`, auth);
+  const probe = await read(`/dashboard/reports?q=${encodeURIComponent(attack)}`, auth);
   // Echoing the typed value back is fine — it arrives escaped. What must never happen is live
   // markup, or a read that hands back a token hash the injected SQL was reaching for.
   const lifted = secretHashes.find((hash) => probe.text.includes(hash));
   expect(
-    `the history screen survives ${JSON.stringify(attack)}`,
+    `the reports screen survives ${JSON.stringify(attack)}`,
     probe.code < 500 &&
       !probe.text.includes("<script>alert(1)</script>") &&
       !probe.text.includes('href="javascript:') &&
@@ -505,8 +521,8 @@ for (const attack of INJECTIONS) {
     `status ${rosterProbe.code}`,
   );
 }
-const stillThere = await getDb().select({ value: sql<number>`count(*)::int` }).from(auditEntries);
-expect("the audit table still exists after the injection probes", Number(stillThere[0]?.value ?? 0) > 0);
+const stillThere = await getDb().select({ value: sql<number>`count(*)::int` }).from(employees);
+expect("the roster still has its people after the injection probes", Number(stillThere[0]?.value ?? 0) > 0);
 const tableCount = await getDb().execute(sql`select count(*)::int as n from information_schema.tables where table_schema = 'public'`);
 const tables = Number((tableCount as unknown as { rows: Array<{ n: number }> }).rows[0]?.n ?? 0);
 expect("every table is still there", tables >= 10, String(tables));
@@ -524,7 +540,7 @@ const banned = [
 
 const PAGES: Array<[string, Record<string, string>]> = [
   ["/dashboard/employees", auth],
-  ["/dashboard/audit-logs", auth],
+  ["/dashboard/reports", auth],
   ["/login", {}],
 ];
 for (const [path, headers] of PAGES) {
@@ -539,20 +555,8 @@ if (published[0]?.tokenId) {
   expect("a public page names no private column", !/employee_code|password_hash|emergency_contact/i.test(page.text), `status ${page.code}`);
 }
 
-// ------------------------------------------- the probes themselves left real history behind
-const securityRows = await getDb()
-  .select({ action: auditEntries.action, outcome: auditEntries.outcome, details: auditEntries.details })
-  .from(auditEntries)
-  .where(inArray(auditEntries.action, ["profile.unpublished", "profile.published", "profile.link_revoked", "directory.disabled", "directory.enabled"]))
-  .orderBy(sql`"created_at" desc`)
-  .limit(10);
-expect("the probes left an honest trail", securityRows.length >= 5, JSON.stringify(securityRows.slice(0, 3)));
-expect(
-  "no audit entry from these actions holds a link secret",
-  !revokedAddress || !JSON.stringify(securityRows).includes(revokedAddress),
-  JSON.stringify(securityRows).slice(0, 140),
-);
-
+// The revoked address is the one thing this run does not hand back, so print it rather than leave
+// the operator guessing why that link stopped opening.
 console.log(`\n${problems.length === 0 ? "PASS" : "FAIL"} — ${problems.length} problem(s)`);
 for (const problem of problems) console.log(`  · ${problem}`);
 if (revokedAddress) {

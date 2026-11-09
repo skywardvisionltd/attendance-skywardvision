@@ -8,6 +8,7 @@ import { QrPanel } from "@/components/employee/qr-panel";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { ButtonLink } from "@/components/ui/button";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { Card, CardHeader, DefinitionGrid } from "@/components/ui/card";
 import { FlashMessage } from "@/components/ui/states";
 import { PageContainer, SectionHeading } from "@/components/ui/page";
@@ -61,7 +62,8 @@ export default async function EmployeeDetailPage(props: {
   const credential = await getQrCredentialView(employee.id);
   const profile = await peekProfileAdminView(employee.id);
   const slug = await activeEmployeeSlug(employee.id);
-  const publicAddress = slug ? employeeUrl(await publicBaseUrl(), slug) : null;
+  const origin = await publicBaseUrl();
+  const publicAddress = slug ? employeeUrl(origin, slug) : null;
   const historyFrom = companyDayOf(settings.timezone, historyStart);
 
   return (
@@ -111,7 +113,7 @@ export default async function EmployeeDetailPage(props: {
                   <Badge tone="navy">{employee.departmentName}</Badge>
                 </Link>
               ) : (
-                <Badge tone="neutral">No department</Badge>
+                <Badge tone="neutral">{UNTITLED_DEPARTMENT}</Badge>
               )}
               {employee.hireDate ? (
                 <Badge tone="neutral">Joined {formatCalendarDate(employee.hireDate)}</Badge>
@@ -143,7 +145,7 @@ export default async function EmployeeDetailPage(props: {
           { href: "#qr-code", label: "QR code" },
           { href: "#public-profile", label: "Public profile" },
           { href: "#attendance", label: "Today and history" },
-          { href: "#record-audit", label: "Record information" },
+          { href: "#record-information", label: "Record information" },
         ].map((section) => (
           <a
             className="inline-flex h-8 items-center rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink transition-colors hover:border-cyan hover:text-cyan-deep"
@@ -202,7 +204,7 @@ export default async function EmployeeDetailPage(props: {
               { label: "Employee code", value: <span className="numeric">{employee.employeeCode}</span> },
               {
                 label: "Department",
-                value: employee.departmentName ?? <span className="text-ink-faint">Not assigned</span>,
+                value: employee.departmentName ?? <span className="text-ink-faint">{UNTITLED_DEPARTMENT}</span>,
               },
               {
                 label: "Designation",
@@ -246,6 +248,7 @@ export default async function EmployeeDetailPage(props: {
           }}
           profile={profile}
           publicAddress={publicAddress}
+          slug={slug}
           timeZone={settings.timezone}
         />
       </div>
@@ -265,9 +268,12 @@ export default async function EmployeeDetailPage(props: {
         />
       </div>
 
-      <div className="scroll-mt-24" id="record-audit">
+      <div className="scroll-mt-24" id="record-information">
         <Card>
-          <CardHeader description="Audit trail for this record." title="Record information" />
+          <CardHeader
+            description="When this record was created and last changed."
+            title="Record information"
+          />
           <DefinitionGrid
             columns="md"
             items={[

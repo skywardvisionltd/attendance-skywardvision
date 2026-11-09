@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { ArrowLeft, UserRoundX } from "lucide-react";
 import { PublicShell, ShareUnavailable } from "@/components/public/public-shell";
 import { AttendanceSummaryView } from "@/components/public/attendance-summary-view";
+import { ShareGateForm } from "@/components/public/share-gate-form";
 import { ButtonLink } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/states";
 import { companyDayOf, requestTime } from "@/lib/time";
@@ -22,8 +23,9 @@ export const instant = false;
 
 /**
  * The same aggregate summary the private profile link offers, at the readable address. It is only
- * reachable while the profile is published, the attendance switch is on, and the page is not
- * password-protected.
+ * reachable while the profile is published and the attendance switch is on; a profile with a gate
+ * password asks for it here too, and one correct entry opens both this page and the profile behind
+ * it, exactly as it does at the private address.
  */
 export default async function EmployeeAttendancePage(props: {
   params: Promise<{ slug: string }>;
@@ -35,6 +37,19 @@ export default async function EmployeeAttendancePage(props: {
   const resolved = await readPublicProfileBySlug(slug);
 
   if (resolved.kind === "moved") redirect(`${employeePath(resolved.toSlug)}/attendance`);
+
+  if (resolved.kind === "locked") {
+    return (
+      <PublicShell>
+        <ShareGateForm
+          heading="This profile is password protected"
+          hint="Enter the password for this profile. It opens the whole profile, including the summary."
+          reference={resolved.reference}
+        />
+      </PublicShell>
+    );
+  }
+
   if (resolved.kind === "unavailable") {
     return (
       <PublicShell>

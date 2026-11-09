@@ -19,9 +19,9 @@ const DEBUG_PORT = 9333;
 const OUT_DIR = ".qa/render";
 
 const { createHmac } = await import("node:crypto");
-const { asc, eq, sql } = await import("drizzle-orm");
+const { asc, eq } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { admins, attendanceSessions, auditEntries, employees } = await import("@/db/schema");
+const { admins, attendanceSessions, employees } = await import("@/db/schema");
 const profiles = await import("@/server/profiles");
 const directory = await import("@/server/directory");
 const { capturePublicState, restorePublicState } = await import("./_qa_state");
@@ -68,18 +68,12 @@ await profiles.saveProfileVisibility(subjectRow.id, admin.id, {
 });
 await profiles.setDirectoryListing(subjectRow.id, admin.id, true);
 
-const profilePath = pathOf((await profiles.publishProfile(subjectRow.id, admin.id)).url);
-const directoryPath = pathOf((await directory.enableDirectory(admin.id)).url);
-
-const [anEvent] = await getDb()
-  .select({ id: auditEntries.id })
-  .from(auditEntries)
-  .orderBy(sql`"created_at" desc`)
-  .limit(1);
+const profilePath = pathOf((await profiles.publishProfile(subjectRow.id)).url);
+const directoryPath = pathOf((await directory.enableDirectory()).url);
 
 /**
- * The admin side has to hold up on a phone too — the daily sheet and the history are both read on
- * the move. `wide` marks the screens where a table is allowed to stay a table, so the check knows
+ * The admin side has to hold up on a phone too — the daily sheet is read on the move.
+ * `wide` marks the screens where a table is allowed to stay a table, so the check knows
  * what it is looking at.
  */
 const adminPages: Shot[] = [
@@ -88,8 +82,6 @@ const adminPages: Shot[] = [
   { key: "employee", url: `${BASE}/dashboard/employees/${subjectRow.id}`, needs: subjectRow.name, pw: -1, auth: true },
   { key: "daily", url: `${BASE}/dashboard/attendance`, needs: "Daily attendance", pw: -1, auth: true },
   { key: "reports", url: `${BASE}/dashboard/reports`, needs: "At a glance", pw: -1, auth: true },
-  { key: "history", url: `${BASE}/dashboard/audit-logs`, needs: "Events in history", pw: -1, auth: true },
-  { key: "event", url: `${BASE}/dashboard/audit-logs/${anEvent?.id ?? "00000000-0000-4000-8000-000000000000"}`, needs: "Event", pw: -1, auth: true },
   { key: "scanner", url: `${BASE}/dashboard/scanner`, needs: "QR scanner", pw: -1, auth: true },
   { key: "directory-admin", url: `${BASE}/dashboard/directory`, needs: "Directory status", pw: -1, auth: true },
   { key: "profiles-admin", url: `${BASE}/dashboard/public-profiles`, needs: "Public profiles", pw: -1, auth: true },

@@ -33,9 +33,9 @@ function text(formData: FormData, key: string): string {
 }
 
 export async function enableDirectoryAction(): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
-  const { linkCreated } = await enableDirectory(admin.id);
+  const { linkCreated } = await enableDirectory();
   revalidateDirectory();
 
   return {
@@ -47,9 +47,9 @@ export async function enableDirectoryAction(): Promise<FormState> {
 }
 
 export async function disableDirectoryAction(): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
-  await disableDirectory(admin.id);
+  await disableDirectory();
   revalidateDirectory();
 
   return {
@@ -59,9 +59,9 @@ export async function disableDirectoryAction(): Promise<FormState> {
 }
 
 export async function regenerateDirectoryLinkAction(): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
-  await regenerateDirectoryLink(admin.id);
+  await regenerateDirectoryLink();
   revalidateDirectory();
 
   return {
@@ -71,9 +71,9 @@ export async function regenerateDirectoryLinkAction(): Promise<FormState> {
 }
 
 export async function revokeDirectoryLinkAction(): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
-  const hadLink = await revokeDirectoryLink(admin.id);
+  const hadLink = await revokeDirectoryLink();
   revalidateDirectory();
 
   return {
@@ -110,12 +110,12 @@ export async function saveDirectoryDescriptionAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const parsed = directorySettingsSchema.safeParse({ description: text(formData, "description") });
   if (!parsed.success) return { ok: false, errors: fieldErrors(parsed.error.issues) };
 
-  await saveDirectoryDescription(admin.id, parsed.data.description);
+  await saveDirectoryDescription(parsed.data.description);
   revalidateDirectory();
 
   return { ok: true, message: parsed.data.description ? "Introduction saved." : "Introduction cleared." };

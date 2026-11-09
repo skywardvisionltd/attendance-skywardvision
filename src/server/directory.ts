@@ -19,7 +19,6 @@ import {
   revealShareTokens,
   retireShareToken,
 } from "@/server/share-tokens";
-import { recordAudit } from "@/server/audit";
 import { publicProfileColumns, toPublicProfileView, type PublicProfileView } from "@/server/public-profile";
 
 export type DirectoryRow = typeof directorySettings.$inferSelect;
@@ -102,16 +101,15 @@ export async function getDirectoryAdminView(): Promise<DirectoryAdminView> {
 }
 
 /**
- * Published, listed, still an active employee, and not behind a password. The last condition is
- * deliberate: a password gate belongs to the private token link, and the open directory must not
- * advertise a page it cannot open.
+ * Published, listed, and still an active employee. A profile's own password is not a reason to hide
+ * it: the card stays in the directory and the page behind it asks for the password, which is what
+ * happens to a visitor who arrives by the address directly.
  */
 function directoryListingConditions() {
   return and(
     eq(employeePublicProfiles.directoryListing, true),
     eq(employeePublicProfiles.status, "published"),
     eq(employees.status, "active"),
-    isNull(employeePublicProfiles.passwordHash),
   );
 }
 
@@ -135,7 +133,7 @@ export async function getPublicDirectoryOverview(): Promise<PublicDirectoryOverv
   };
 }
 
-export async function saveDirectoryDescription(adminId: string, description: string | null): Promise<void> {
+export async function saveDirectoryDescription(description: string | null): Promise<void> {
   const row = await ensureDirectorySettings();
   const now = new Date();
 
@@ -143,16 +141,6 @@ export async function saveDirectoryDescription(adminId: string, description: str
     .update(directorySettings)
     .set({ description, updatedAt: now })
     .where(eq(directorySettings.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: "directory.description_updated",
-    entityType: "directory_settings",
-    entityId: String(row.id),
-    summary: description ? "Public directory description saved." : "Public directory description cleared.",
-    details: { characters: description?.length ?? 0 },
-  });
 }
 
 /**
@@ -160,7 +148,7 @@ export async function saveDirectoryDescription(adminId: string, description: str
  * address would be a dead button. Minting happens before the flag flips, so a failure in between
  * leaves a live-but-unpointed token row and a directory that is still closed.
  */
-export async function enableDirectory(adminId: string): Promise<{ url: string; linkCreated: boolean }> {
+export async function enableDirectory(): Promise<{ url: string; linkCreated: boolean }> {
   const row = await ensureDirectorySettings();
   const now = new Date();
 
@@ -183,18 +171,6 @@ export async function enableDirectory(adminId: string): Promise<{ url: string; l
     .set({ enabled: true, enabledAt: now, disabledAt: null, updatedAt: now })
     .where(eq(directorySettings.id, row.id));
 
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: "directory.enabled",
-    entityType: "directory_settings",
-    entityId: String(row.id),
-    summary: linkCreated
-      ? "Public directory enabled with a newly generated link."
-      : "Public directory enabled.",
-    details: { linkCreated },
-  });
-
   return { url: directoryUrl(await publicBaseUrl(), token), linkCreated };
 }
 
@@ -202,7 +178,7 @@ export async function enableDirectory(adminId: string): Promise<{ url: string; l
  * Closing the directory stops every visitor immediately while keeping the address and the listing
  * decisions intact, so switching it back on does not mean rebuilding the page.
  */
-export async function disableDirectory(adminId: string): Promise<void> {
+export async function disableDirectory(): Promise<void> {
   const row = await ensureDirectorySettings();
   const now = new Date();
 
@@ -210,19 +186,9 @@ export async function disableDirectory(adminId: string): Promise<void> {
     .update(directorySettings)
     .set({ enabled: false, disabledAt: now, updatedAt: now })
     .where(eq(directorySettings.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: "directory.disabled",
-    entityType: "directory_settings",
-    entityId: String(row.id),
-    summary: "Public directory disabled. The share link no longer opens.",
-    details: null,
-  });
 }
 
-export async function revokeDirectoryLink(adminId: string): Promise<boolean> {
+export async function revokeDirectoryLink(): Promise<boolean> {
   const row = await ensureDirectorySettings();
   const now = new Date();
   const hadLink = row.activeTokenId !== null;
@@ -233,23 +199,11 @@ export async function revokeDirectoryLink(adminId: string): Promise<boolean> {
     .set({ activeTokenId: null, updatedAt: now })
     .where(eq(directorySettings.id, row.id));
 
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: "directory.link_revoked",
-    entityType: "directory_settings",
-    entityId: String(row.id),
-    summary: hadLink
-      ? "Public directory link revoked. The switch stays on, but no address opens it."
-      : "Public directory link cleared; it had none.",
-    details: { hadLink },
-  });
-
   return hadLink;
 }
 
 /** A new address, with the old one retired in the same step. */
-export async function regenerateDirectoryLink(adminId: string): Promise<string> {
+export async function regenerateDirectoryLink(): Promise<string> {
   const row = await ensureDirectorySettings();
   const created = await createShareToken("directory");
   await retireShareToken(row.activeTokenId);
@@ -258,16 +212,6 @@ export async function regenerateDirectoryLink(adminId: string): Promise<string> 
     .update(directorySettings)
     .set({ activeTokenId: created.id, updatedAt: new Date() })
     .where(eq(directorySettings.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: "directory.link_regenerated",
-    entityType: "directory_settings",
-    entityId: String(row.id),
-    summary: "Public directory link regenerated; the previous URL stopped working.",
-    details: null,
-  });
 
   return directoryUrl(await publicBaseUrl(), created.token);
 }
@@ -279,18 +223,6 @@ export async function setDirectoryPassword(adminId: string, password: string | n
     .update(directorySettings)
     .set({ passwordHash: password ? await hashPassword(password) : null, updatedAt: new Date() })
     .where(eq(directorySettings.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: "directory.password_changed",
-    entityType: "directory_settings",
-    entityId: String(row.id),
-    summary: password
-      ? "Shared-link password set for the public directory."
-      : "Shared-link password removed from the public directory.",
-    details: { protected: Boolean(password) },
-  });
 }
 
 export type PublicDirectoryAccess =
@@ -341,8 +273,8 @@ export type DirectoryFilters = {
 };
 
 /**
- * The listed people, already narrowed to the approved fields. Ordered by name so the page reads
- * like a directory rather than an insert log.
+ * The listed people, already narrowed to the approved fields. Ordered by employee code, the way the
+ * company numbers its people, so the directory reads like the staff list rather than an insert log.
  */
 export async function listDirectoryEntries(
   filters: DirectoryFilters = {},
@@ -379,7 +311,9 @@ export async function listDirectoryEntries(
       and(eq(employeeSlugs.employeeId, employees.id), isNull(employeeSlugs.retiredAt)),
     )
     .where(and(...conditions))
-    .orderBy(asc(employees.fullName))
+    // Employee code first, the way the company numbers its people: length before value so that a
+    // one-digit code does not sort after a two-digit one.
+    .orderBy(sql`length(${employees.employeeCode})`, asc(employees.employeeCode))
     .limit(limit);
 
   return rows.map((row) => ({

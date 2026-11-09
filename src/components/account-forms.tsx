@@ -121,7 +121,7 @@ export function AccountProfileForm({ account }: { account: AccountProfile }) {
 
 /**
  * Replaces the stored hash and signs every other session out. The passwords themselves are
- * never returned to the page, written to the audit trail, or logged.
+ * never returned to the page or logged.
  */
 export function PasswordChangeForm() {
   const [state, formAction, pending] = useActionState(changePasswordAction, initialState);
@@ -195,7 +195,7 @@ export function AccountSecurityNote({ sessionsSignedOut }: { sessionsSignedOut?:
       <span>
         {sessionsSignedOut
           ? "Your password changed, so every other session was signed out. This browser stayed signed in."
-          : "Passwords are stored only as a derived hash, and account changes are written to the audit trail."}
+          : "Passwords are stored only as a derived hash, never in plain text."}
       </span>
     </p>
   );

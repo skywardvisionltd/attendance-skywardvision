@@ -1,11 +1,13 @@
 "use server";
 
 import { eq } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db/client";
 import { departments } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
-import { recordAudit } from "@/server/audit";
+import { confirmAdminPassword } from "@/server/confirm-password";
+import { deleteDepartment } from "@/server/deletion";
 import { departmentSchema, fieldErrors } from "@/server/validation";
 import type { FormState } from "@/server/actions/auth";
 
@@ -13,7 +15,7 @@ export async function createDepartmentAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const parsed = departmentSchema.safeParse({
     name: String(formData.get("name") ?? ""),
@@ -22,30 +24,9 @@ export async function createDepartmentAction(
   if (!parsed.success) return { ok: false, errors: fieldErrors(parsed.error.issues) };
 
   try {
-    const [created] = await getDb()
-      .insert(departments)
-      .values({ name: parsed.data.name })
-      .returning({ id: departments.id });
-
-    await recordAudit({
-      adminId: admin.id,
-      category: "department",
-      action: "department.created",
-      entityType: "department",
-      entityId: created.id,
-      summary: `Department “${parsed.data.name}” created.`,
-    });
+    await getDb().insert(departments).values({ name: parsed.data.name });
   } catch (error) {
     if (isDuplicate(error)) {
-      await recordAudit({
-        adminId: admin.id,
-        category: "department",
-        action: "department.create_rejected",
-        outcome: "failure",
-        entityType: "department",
-        entityId: parsed.data.name,
-        summary: `A department named “${parsed.data.name}” already existed.`,
-      });
       return { ok: false, errors: { name: ["That department already exists"] } };
     }
     throw error;
@@ -58,19 +39,13 @@ export async function renameDepartmentAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const id = String(formData.get("id") ?? "");
   if (!id) return { ok: false, message: "Missing department id." };
 
   const parsed = departmentSchema.safeParse({ name: String(formData.get("name") ?? "") });
   if (!parsed.success) return { ok: false, errors: fieldErrors(parsed.error.issues) };
-
-  const [before] = await getDb()
-    .select({ name: departments.name })
-    .from(departments)
-    .where(eq(departments.id, id))
-    .limit(1);
 
   try {
     const updated = await getDb()
@@ -80,27 +55,8 @@ export async function renameDepartmentAction(
       .returning({ id: departments.id });
 
     if (updated.length === 0) return { ok: false, message: "That department no longer exists." };
-
-    await recordAudit({
-      adminId: admin.id,
-      category: "department",
-      action: "department.renamed",
-      entityType: "department",
-      entityId: updated[0].id,
-      summary: `Department renamed from “${before?.name ?? "unknown"}” to “${parsed.data.name}”.`,
-      details: { from: before?.name ?? null, to: parsed.data.name },
-    });
   } catch (error) {
     if (isDuplicate(error)) {
-      await recordAudit({
-        adminId: admin.id,
-        category: "department",
-        action: "department.rename_rejected",
-        outcome: "failure",
-        entityType: "department",
-        entityId: id,
-        summary: `Another department already uses the name “${parsed.data.name}”.`,
-      });
       return { ok: false, errors: { name: ["That department already exists"] } };
     }
     throw error;
@@ -113,7 +69,7 @@ export async function setDepartmentActiveAction(
   id: string,
   active: boolean,
 ): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   if (typeof id !== "string" || id.length === 0) {
     return { ok: false, message: "Missing department id." };
@@ -123,18 +79,9 @@ export async function setDepartmentActiveAction(
     .update(departments)
     .set({ active, updatedAt: new Date() })
     .where(eq(departments.id, id))
-    .returning({ id: departments.id, name: departments.name });
+    .returning({ id: departments.id });
 
   if (!updated) return { ok: false, message: "That department no longer exists." };
-
-  await recordAudit({
-    adminId: admin.id,
-    category: "department",
-    action: active ? "department.activated" : "department.deactivated",
-    entityType: "department",
-    entityId: updated.id,
-    summary: `Department “${updated.name}” ${active ? "activated" : "deactivated"}.`,
-  });
 
   return { ok: true, message: active ? "Department activated." : "Department deactivated." };
 }
@@ -147,4 +94,42 @@ function isDuplicate(error: unknown): boolean {
     current = current instanceof Error ? current.cause : undefined;
   }
   return false;
+}
+
+/**
+ * Deletes a department. Nobody is removed with it: `employees.department_id` is
+ * `ON DELETE SET NULL`, so the people simply become unassigned and every screen then reports them
+ * as "Untitled". The assignment itself is the only thing lost, which is why this still costs a
+ * password — the department cannot be recreated with the same membership.
+ */
+export async function deleteDepartmentAction(
+  _previous: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const admin = await requireAdmin();
+
+  const id = String(formData.get("id") ?? "");
+  if (!id) return { ok: false, message: "Missing department id." };
+
+  const [department] = await getDb()
+    .select({ id: departments.id, name: departments.name })
+    .from(departments)
+    .where(eq(departments.id, id))
+    .limit(1);
+
+  if (!department) return { ok: false, message: "That department no longer exists." };
+
+  const confirmed = await confirmAdminPassword(
+    admin.id,
+    String(formData.get("password") ?? ""),
+    "department.delete",
+  );
+
+  if (!confirmed.ok) return { ok: false, errors: { password: [confirmed.message] } };
+
+  await deleteDepartment(department.id);
+  revalidatePath("/dashboard/departments");
+  revalidatePath("/dashboard/employees");
+
+  redirect("/dashboard/departments?deleted=1");
 }

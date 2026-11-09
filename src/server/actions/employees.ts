@@ -1,11 +1,16 @@
 "use server";
 
 import { eq } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db/client";
 import { employees } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
-import { recordAudit } from "@/server/audit";
+import { confirmAdminPassword } from "@/server/confirm-password";
+import {
+  deleteEmployeePermanently,
+  readEmployeeDeletionCounts,
+} from "@/server/deletion";
 import { employeeSchema, fieldErrors, type EmployeeInput } from "@/server/validation";
 import { hideEmployeeFromPublic, listEmployeePublicly } from "@/server/profiles";
 import { ensureEmployeeSlug, rotateEmployeeSlug } from "@/server/slugs";
@@ -46,15 +51,6 @@ function uniqueCodeError(error: unknown): boolean {
     current = current instanceof Error ? current.cause : undefined;
   }
   return false;
-}
-
-/**
- * The names of the columns whose values moved. An employee's email, phone and photograph are
- * personal data, so the history says *that* they changed and never *to what*; the record itself is
- * the authority on the new value.
- */
-function changedFields(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
-  return Object.keys(after).filter((key) => before[key] !== after[key]);
 }
 
 async function employeeSnapshot(id: string): Promise<Record<string, unknown> | null> {
@@ -104,28 +100,9 @@ export async function createEmployeeAction(
       await ensureEmployeeSlug(created.id, created.fullName);
     }
 
-    await recordAudit({
-      adminId: admin.id,
-      category: "employee",
-      action: "employee.created",
-      entityType: "employee",
-      entityId: created.id,
-      summary: `Employee ${created.fullName} added to the roster.`,
-      details: { status: result.data.status },
-    });
-
     redirect(`/dashboard/employees/${created.id}?created=1`);
   } catch (error) {
     if (uniqueCodeError(error)) {
-      await recordAudit({
-        adminId: admin.id,
-        category: "employee",
-        action: "employee.create_rejected",
-        outcome: "failure",
-        entityType: "employee",
-        entityId: result.data.employeeCode,
-        summary: "An employee code was already taken.",
-      });
       return { ok: false, errors: { employeeCode: ["That employee code already exists"] } };
     }
     throw error;
@@ -165,34 +142,12 @@ export async function updateEmployeeAction(
       if (result.data.status === "active") {
         await listEmployeePublicly(id, updated.fullName, admin.id);
       } else {
-        await hideEmployeeFromPublic(id, admin.id);
+        await hideEmployeeFromPublic(id);
       }
     }
 
-    const changed = before ? changedFields(before, result.data) : [];
-    await recordAudit({
-      adminId: admin.id,
-      category: "employee",
-      action: "employee.updated",
-      entityType: "employee",
-      entityId: id,
-      summary:
-        changed.length > 0
-          ? `Employee ${updated.fullName} updated: ${changed.join(", ")}.`
-          : `Employee ${updated.fullName} saved unchanged.`,
-      details: { fields: changed.length > 0 ? changed : ["none"] },
-    });
   } catch (error) {
     if (uniqueCodeError(error)) {
-      await recordAudit({
-        adminId: admin.id,
-        category: "employee",
-        action: "employee.update_rejected",
-        outcome: "failure",
-        entityType: "employee",
-        entityId: id,
-        summary: "That employee code belongs to another record.",
-      });
       return { ok: false, errors: { employeeCode: ["That employee code already exists"] } };
     }
     throw error;
@@ -202,8 +157,9 @@ export async function updateEmployeeAction(
 }
 
 /**
- * Employment status is the only field changed on its own: records are never deleted, so
- * deactivating is how the roster retires someone while keeping their history.
+ * Employment status is the reversible way to retire someone: their record, code and attendance
+ * history stay in Neon and only the public side comes down. Use `deleteEmployeeAction` when the
+ * data itself has to go.
  */
 export async function setEmployeeStatusAction(
   id: string,
@@ -217,29 +173,54 @@ export async function setEmployeeStatusAction(
     .update(employees)
     .set({ status, updatedAt: new Date() })
     .where(eq(employees.id, id))
-    .returning({ id: employees.id, fullName: employees.fullName });
+    .returning({ fullName: employees.fullName });
 
   if (!updated) return { ok: false, message: "That employee no longer exists." };
-
-  await recordAudit({
-    adminId: admin.id,
-    category: "employee",
-    action: status === "active" ? "employee.activated" : "employee.deactivated",
-    entityType: "employee",
-    entityId: updated.id,
-    summary:
-      status === "active"
-        ? `Employee ${updated.fullName} marked active.`
-        : `Employee ${updated.fullName} marked inactive.`,
-  });
 
   // Retiring someone takes their page and directory card down with it; the attendance history and
   // the employee record stay exactly as they were. Activating puts them back on the public side.
   if (status === "inactive") {
-    await hideEmployeeFromPublic(id, admin.id);
+    await hideEmployeeFromPublic(id);
   } else {
     await listEmployeePublicly(id, updated.fullName, admin.id);
   }
 
   return { ok: true, message: status === "active" ? "Employee activated." : "Employee deactivated." };
+}
+
+/**
+ * Removes an employee outright — the record, the attendance history, the QR credential, the public
+ * profile and every address they ever answered to. Irreversible, so it demands the password and the
+ * employee's full name typed out, and the deletion happens in one transaction only after both pass.
+ *
+ * The row is read before anything is destroyed: that read proves the person still exists and
+ * supplies the name the typed confirmation is checked against.
+ */
+export async function deleteEmployeeAction(
+  id: string,
+  password: string,
+  confirmName: string,
+): Promise<FormState> {
+  const admin = await requireAdmin();
+
+  if (typeof id !== "string" || id.length === 0) return { ok: false, message: "Missing employee id." };
+
+  const counts = await readEmployeeDeletionCounts(id);
+  if (!counts) return { ok: false, message: "That employee no longer exists." };
+
+  if (confirmName.trim() !== counts.fullName) {
+    return {
+      ok: false,
+      errors: { confirmName: ["Type the employee's full name exactly as it appears above."] },
+    };
+  }
+
+  const confirmed = await confirmAdminPassword(admin.id, password, "employee.delete");
+  if (!confirmed.ok) return { ok: false, errors: { password: [confirmed.message] } };
+
+  await deleteEmployeePermanently(id);
+
+  revalidatePath("/dashboard/employees");
+
+  return { ok: true, message: `${counts.fullName} and all of their data were deleted.` };
 }

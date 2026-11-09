@@ -2,9 +2,9 @@ import { config as loadEnv } from "dotenv";
 
 loadEnv({ path: ".env.local" });
 
-const { and, eq, inArray, sql } = await import("drizzle-orm");
+const { and, eq, sql } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { admins, attendanceEvents, attendanceSessions, auditEntries, employees } =
+const { admins, attendanceEvents, attendanceSessions, employees } =
   await import("@/db/schema");
 const { getSettings } = await import("@/server/queries/settings");
 const { companyDayOf } = await import("@/lib/time");
@@ -113,13 +113,6 @@ console.log("session:", {
   correctedAt: sessionRow.correctedAt?.toISOString(),
 });
 
-const audits = await getDb()
-  .select({ action: auditEntries.action, summary: auditEntries.summary })
-  .from(auditEntries)
-  .where(inArray(auditEntries.entityId, [first.session!.sessionId, corrected.kind === "recorded" ? corrected.session.sessionId : "0"]))
-  .orderBy(auditEntries.createdAt);
-console.table(audits);
-
 // The duplicate guard must also hold from the raw-database side.
 const clash = await getDb()
   .execute(sql`
@@ -137,9 +130,6 @@ const cleanup = await getDb()
 await getDb()
   .delete(attendanceEvents)
   .where(sql`${and(eq(attendanceEvents.employeeId, employee.id), sql`${attendanceEvents.occurredAt} < '2020-06-01'`)}`);
-await getDb()
-  .delete(auditEntries)
-  .where(eq(auditEntries.entityId, first.session!.sessionId));
 console.log("cleanup removed sessions:", cleanup.length);
 
 const leftovers = await getDb()

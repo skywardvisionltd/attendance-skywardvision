@@ -1,10 +1,10 @@
 import "server-only";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { departments, employeePublicProfiles, employees } from "@/db/schema";
+import { departments, employeePublicProfiles, employeeSlugs, employees } from "@/db/schema";
 import { hasShareAccess, shareEpoch, shareRef } from "@/lib/share-access";
-import { publicBaseUrl, profileUrl } from "@/lib/public-url";
-import { ensureEmployeeSlug } from "@/server/slugs";
+import { employeePath, employeeUrl, profileUrl, publicBaseUrl } from "@/lib/public-url";
+import { activeEmployeeSlug, ensureEmployeeSlug, setEmployeeSlug } from "@/server/slugs";
 import {
   createShareToken,
   findLiveShareToken,
@@ -13,12 +13,10 @@ import {
   retireShareToken,
   type RevealedShareToken,
 } from "@/server/share-tokens";
-import { recordAudit } from "@/server/audit";
 import { hashPassword } from "@/lib/password";
 import {
   DEFAULT_PROFILE_VISIBILITY,
   profileVisibilitySchema,
-  PUBLIC_PROFILE_FIELDS,
   type PublicProfileField,
 } from "@/server/validation";
 
@@ -42,6 +40,13 @@ export type ProfileAdminView = {
     url: string | null;
     issuedAt: Date | null;
   };
+  /**
+   * The readable `/employee/<slug>` address, which is the one handed out by default now. It is not
+   * a secret, so unlike `link` it is safe to show in a roster. It is `null` when no address has been
+   * assigned, and when the link behind it is gone: a revoked profile's address resolves nowhere, so
+   * there is nothing worth copying.
+   */
+  address: { slug: string; path: string; url: string } | null;
   publishedAt: Date | null;
   unpublishedAt: Date | null;
   revokedAt: Date | null;
@@ -124,7 +129,10 @@ function buildProfileAdminView(
   row: ProfileRow,
   base: string,
   tokens: Map<string, RevealedShareToken>,
+  slug: string | null,
 ): ProfileAdminView {
+  const link = linkView(row, base, tokens);
+
   return {
     profileId: row.id,
     employeeId: row.employeeId,
@@ -133,7 +141,13 @@ function buildProfileAdminView(
     directoryListing: row.directoryListing,
     cardProfileQr: row.cardProfileQr,
     passwordProtected: Boolean(row.passwordHash),
-    link: linkView(row, base, tokens),
+    link,
+    // The readable address is a front door onto the link row, not a credential of its own: revoke
+    // the link and the page behind the address stops resolving, so the roster offers nothing.
+    address:
+      slug && link.state !== "none"
+        ? { slug, path: employeePath(slug), url: employeeUrl(base, slug) }
+        : null,
     publishedAt: row.publishedAt,
     unpublishedAt: row.unpublishedAt,
     revokedAt: row.revokedAt,
@@ -157,6 +171,7 @@ export async function getProfileAdminView(employeeId: string): Promise<ProfileAd
     row,
     await publicBaseUrl(),
     await revealShareTokens([row.activeTokenId]),
+    await activeEmployeeSlug(employeeId),
   );
 }
 
@@ -172,6 +187,7 @@ export async function peekProfileAdminView(employeeId: string): Promise<ProfileA
     row,
     await publicBaseUrl(),
     await revealShareTokens([row.activeTokenId]),
+    await activeEmployeeSlug(employeeId),
   );
 }
 
@@ -197,17 +213,24 @@ export async function listProfileAdminViews(): Promise<ProfileRosterRow[]> {
       employeeStatus: employees.status,
       departmentName: departments.name,
       photoUrl: employees.photoUrl,
+      // `employee_slugs_one_active_per_employee` keeps this to at most one row per person.
+      slug: employeeSlugs.slug,
     })
     .from(employeePublicProfiles)
     .innerJoin(employees, eq(employees.id, employeePublicProfiles.employeeId))
     .leftJoin(departments, eq(departments.id, employees.departmentId))
-    .orderBy(asc(employees.fullName));
+    .leftJoin(
+      employeeSlugs,
+      and(eq(employeeSlugs.employeeId, employees.id), isNull(employeeSlugs.retiredAt)),
+    )
+    // The same order the public directory uses, so the roster and the listing people see agree.
+    .orderBy(sql`length(${employees.employeeCode})`, asc(employees.employeeCode));
 
   const base = await publicBaseUrl();
   const tokens = await revealShareTokens(rows.map((row) => row.profile.activeTokenId));
 
   return rows.map((row) => ({
-    ...buildProfileAdminView(row.profile, base, tokens),
+    ...buildProfileAdminView(row.profile, base, tokens, row.slug),
     employeeCode: row.employeeCode,
     employeeName: row.employeeName,
     employeeStatus: row.employeeStatus,
@@ -228,20 +251,6 @@ export async function saveProfileVisibility(
     .update(employeePublicProfiles)
     .set({ visibility: safe, updatedAt: new Date() })
     .where(eq(employeePublicProfiles.id, row.id));
-
-  const off = PUBLIC_PROFILE_FIELDS.filter((field) => !safe[field]);
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.visibility_changed",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary:
-      off.length === 0
-        ? "All public profile fields marked visible."
-        : `Public profile fields hidden: ${off.join(", ")}.`,
-    details: { employeeId, visibility: safe },
-  });
 }
 
 /**
@@ -267,7 +276,7 @@ export type PublishOutcome = { url: string; linkCreated: boolean };
  * Publishing is the only thing that makes a link resolvable, and a profile with no link at all
  * would be a dead button — so publishing mints one when it has to.
  */
-export async function publishProfile(employeeId: string, adminId: string): Promise<PublishOutcome> {
+export async function publishProfile(employeeId: string): Promise<PublishOutcome> {
   const row = await ensureProfile(employeeId);
   const now = new Date();
 
@@ -290,18 +299,6 @@ export async function publishProfile(employeeId: string, adminId: string): Promi
     })
     .where(eq(employeePublicProfiles.id, row.id));
 
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.published",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: linkCreated
-      ? "Public profile published with a newly generated link."
-      : "Public profile published.",
-    details: { employeeId, linkCreated },
-  });
-
   return { url: profileUrl(await publicBaseUrl(), token), linkCreated };
 }
 
@@ -309,7 +306,7 @@ export async function publishProfile(employeeId: string, adminId: string): Promi
  * Unpublishing keeps the link and the content but stops public access immediately, which is what
  * makes "publish again later" a real option rather than a new share.
  */
-export async function unpublishProfile(employeeId: string, adminId: string): Promise<void> {
+export async function unpublishProfile(employeeId: string): Promise<void> {
   const row = await ensureProfile(employeeId);
   const now = new Date();
 
@@ -317,19 +314,9 @@ export async function unpublishProfile(employeeId: string, adminId: string): Pro
     .update(employeePublicProfiles)
     .set({ status: "draft", unpublishedAt: now, revokedAt: null, updatedAt: now })
     .where(eq(employeePublicProfiles.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.unpublished",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: "Public profile unpublished. The share link no longer opens.",
-    details: { employeeId },
-  });
 }
 
-export async function revokeProfileLink(employeeId: string, adminId: string): Promise<boolean> {
+export async function revokeProfileLink(employeeId: string): Promise<boolean> {
   const row = await ensureProfile(employeeId);
   const now = new Date();
   const hadLink = row.activeTokenId !== null;
@@ -346,18 +333,6 @@ export async function revokeProfileLink(employeeId: string, adminId: string): Pr
     })
     .where(eq(employeePublicProfiles.id, row.id));
 
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.link_revoked",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: hadLink
-      ? "Public profile link revoked."
-      : "Public profile marked revoked; it had no link to revoke.",
-    details: { employeeId, hadLink },
-  });
-
   return hadLink;
 }
 
@@ -366,10 +341,7 @@ export async function revokeProfileLink(employeeId: string, adminId: string): Pr
  * become public again: it comes back as a draft holding a new link, and publishing stays the
  * admin's decision.
  */
-export async function regenerateProfileLink(
-  employeeId: string,
-  adminId: string,
-): Promise<{ url: string; status: ProfileStatus }> {
+export async function regenerateProfileLink(employeeId: string): Promise<{ url: string; status: ProfileStatus }> {
   const row = await ensureProfile(employeeId);
   const token = await attachNewLink(row);
 
@@ -382,19 +354,6 @@ export async function regenerateProfileLink(
       .set({ status, revokedAt: null, updatedAt: new Date() })
       .where(eq(employeePublicProfiles.id, row.id));
   }
-
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.link_regenerated",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary:
-      status === "published"
-        ? "Public profile link regenerated; the previous URL stopped working."
-        : "Public profile link generated. The profile stays unpublished until it is published.",
-    details: { employeeId, status },
-  });
 
   return { url: profileUrl(await publicBaseUrl(), token), status };
 }
@@ -413,18 +372,28 @@ export async function setProfilePassword(
       updatedAt: new Date(),
     })
     .where(eq(employeePublicProfiles.id, row.id));
+}
 
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.password_changed",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: password
-      ? "Shared-link password set for this public profile."
-      : "Shared-link password removed from this public profile.",
-    details: { employeeId, protected: Boolean(password) },
-  });
+export type AddressEditResult = { ok: true; slug: string } | { ok: false; message: string };
+
+/**
+ * Points an employee's readable address wherever the administrator typed. The old address is
+ * retired rather than dropped, so a card or message already carrying it still arrives here.
+ *
+ * A slug is not a secret, so it is the one public-facing value this screen is willing to echo back
+ * in a confirmation message.
+ */
+export async function setProfileAddress(
+  employeeId: string,
+  adminId: string,
+  requested: string,
+): Promise<AddressEditResult> {
+  await ensureProfile(employeeId);
+
+  const result = await setEmployeeSlug(employeeId, requested);
+  if (!result.ok) return { ok: false, message: result.message };
+
+  return { ok: true, slug: result.slug };
 }
 
 export async function setDirectoryListing(
@@ -438,18 +407,6 @@ export async function setDirectoryListing(
     .update(employeePublicProfiles)
     .set({ directoryListing: enabled, updatedAt: new Date() })
     .where(eq(employeePublicProfiles.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_directory",
-    action: enabled ? "directory.listing_enabled" : "directory.listing_disabled",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: enabled
-      ? "Employee approved for the public directory."
-      : "Employee removed from the public directory.",
-    details: { employeeId },
-  });
 }
 
 export async function setCardProfileQr(
@@ -463,18 +420,6 @@ export async function setCardProfileQr(
     .update(employeePublicProfiles)
     .set({ cardProfileQr: enabled, updatedAt: new Date() })
     .where(eq(employeePublicProfiles.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.card_qr_changed",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: enabled
-      ? "Public profile QR enabled on this employee's card."
-      : "Public profile QR removed from this employee's card.",
-    details: { employeeId, enabled },
-  });
 }
 
 /**
@@ -491,7 +436,7 @@ export async function listEmployeePublicly(
 
   const row = await getProfileByEmployeeId(employeeId);
   if (!row || row.status !== "published") {
-    await publishProfile(employeeId, adminId);
+    await publishProfile(employeeId);
   }
 
   const current = await getProfileByEmployeeId(employeeId);
@@ -506,7 +451,7 @@ export async function listEmployeePublicly(
  * retired employee's page to stay reachable republishes it deliberately — the record itself is
  * never touched.
  */
-export async function hideEmployeeFromPublic(employeeId: string, adminId: string): Promise<void> {
+export async function hideEmployeeFromPublic(employeeId: string): Promise<void> {
   const row = await getProfileByEmployeeId(employeeId);
   if (!row || row.status === "draft") return;
 
@@ -520,16 +465,6 @@ export async function hideEmployeeFromPublic(employeeId: string, adminId: string
       updatedAt: now,
     })
     .where(eq(employeePublicProfiles.id, row.id));
-
-  await recordAudit({
-    adminId,
-    category: "public_profile",
-    action: "profile.hidden_on_deactivation",
-    entityType: "employee_public_profile",
-    entityId: row.id,
-    summary: "Employee deactivated: public profile unpublished and directory listing removed.",
-    details: { employeeId },
-  });
 }
 
 /**

@@ -24,9 +24,9 @@ const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const DEBUG_PORT = 9334;
 
 const { createHmac } = await import("node:crypto");
-const { asc, eq, sql } = await import("drizzle-orm");
+const { asc, eq } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { admins, attendanceSessions, auditEntries, employees } = await import("@/db/schema");
+const { admins, attendanceSessions, employees } = await import("@/db/schema");
 const profiles = await import("@/server/profiles");
 const directory = await import("@/server/directory");
 const { capturePublicState, restorePublicState } = await import("./_qa_state");
@@ -71,14 +71,8 @@ await profiles.saveProfileVisibility(subjectRow.id, admin.id, {
 });
 await profiles.setDirectoryListing(subjectRow.id, admin.id, true);
 
-const profilePath = pathOf((await profiles.publishProfile(subjectRow.id, admin.id)).url);
-const directoryPath = pathOf((await directory.enableDirectory(admin.id)).url);
-
-const [anEvent] = await getDb()
-  .select({ id: auditEntries.id })
-  .from(auditEntries)
-  .orderBy(sql`"created_at" desc`)
-  .limit(1);
+const profilePath = pathOf((await profiles.publishProfile(subjectRow.id)).url);
+const directoryPath = pathOf((await directory.enableDirectory()).url);
 
 type Screen = { key: string; url: string; auth: boolean; loginForm?: boolean };
 
@@ -91,8 +85,6 @@ const screens: Screen[] = [
   { key: "daily", url: `${BASE}/dashboard/attendance`, auth: true },
   { key: "employee-history", url: `${BASE}/dashboard/attendance/employees/${subjectRow.id}`, auth: true },
   { key: "reports", url: `${BASE}/dashboard/reports`, auth: true },
-  { key: "history", url: `${BASE}/dashboard/audit-logs`, auth: true },
-  { key: "event", url: `${BASE}/dashboard/audit-logs/${anEvent?.id ?? "00000000-0000-4000-8000-000000000000"}`, auth: true },
   { key: "scanner", url: `${BASE}/dashboard/scanner`, auth: true },
   { key: "directory-admin", url: `${BASE}/dashboard/directory`, auth: true },
   { key: "profiles-admin", url: `${BASE}/dashboard/public-profiles`, auth: true },

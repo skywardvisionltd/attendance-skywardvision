@@ -10,7 +10,7 @@ import {
   readQrPayload,
   sealQrToken,
 } from "@/lib/qr-secret";
-import { AUDIT_INSERT_COLUMNS, auditDetailsJson, auditSummary } from "@/server/audit";
+import { logInfo } from "@/server/log";
 
 export type QrCredentialView = {
   /**
@@ -112,8 +112,6 @@ async function retireLiveCredential(employeeId: string): Promise<number> {
 async function rotateCredential(
   employeeId: string,
   adminId: string,
-  action: string,
-  summary: string,
 ): Promise<IssuedCredential | null> {
   await retireLiveCredential(employeeId);
 
@@ -121,26 +119,21 @@ async function rotateCredential(
   const sealed = sealQrToken(token);
 
   const rows = await executeRows<{ id: string; issued_at: Date }>(sql`
-    WITH "created" AS (
-      INSERT INTO "qr_credentials" (
-        "employee_id", "token_hash", "token_ciphertext", "token_iv", "token_tag"
-      )
-      VALUES (
-        ${employeeId}, ${hashQrToken(token)}, ${sealed.ciphertext}, ${sealed.iv}, ${sealed.tag}
-      )
-      RETURNING "id", "issued_at"
-    ), "logged" AS (
-      INSERT INTO "audit_entries" ${AUDIT_INSERT_COLUMNS}
-      SELECT ${adminId}, 'qr', ${action}, 'success', 'qr_credential', "created"."id"::text,
-        ${auditSummary(summary)},
-        ${auditDetailsJson({ employeeId })}::jsonb
-      FROM "created"
+    INSERT INTO "qr_credentials" (
+      "employee_id", "token_hash", "token_ciphertext", "token_iv", "token_tag"
     )
-    SELECT "id", "issued_at" FROM "created"
+    VALUES (
+      ${employeeId}, ${hashQrToken(token)}, ${sealed.ciphertext}, ${sealed.iv}, ${sealed.tag}
+    )
+    RETURNING "id", "issued_at"
   `);
 
   const created = rows[0];
-  return created ? { id: created.id, issuedAt: created.issued_at } : null;
+  if (!created) return null;
+
+  // No table records which admin issued a credential, so the process log is the only trace left.
+  logInfo("qr.credential_issued", { employee_id: employeeId, admin_id: adminId });
+  return { id: created.id, issuedAt: created.issued_at };
 }
 
 /** Issues a credential only when the employee has none — used when a record is created. */
@@ -150,19 +143,14 @@ export async function ensureQrCredential(
 ): Promise<IssuedCredential | null> {
   const view = await getQrCredentialView(employeeId);
   if (view.state === "live") return null;
-  return rotateCredential(employeeId, adminId, "qr.issued", "QR credential issued.");
+  return rotateCredential(employeeId, adminId);
 }
 
 export async function issueQrCredential(
   employeeId: string,
   adminId: string,
 ): Promise<IssuedCredential> {
-  const created = await rotateCredential(
-    employeeId,
-    adminId,
-    "qr.regenerated",
-    "QR credential regenerated; the previous code stopped working.",
-  );
+  const created = await rotateCredential(employeeId, adminId);
   if (!created) throw new Error("The QR credential could not be created.");
   return created;
 }
@@ -179,16 +167,14 @@ export async function revokeQrCredential(
       SET "revoked_at" = now()
       WHERE "employee_id" = ${employeeId} AND "revoked_at" IS NULL
       RETURNING "id"
-    ), "logged" AS (
-      INSERT INTO "audit_entries" ${AUDIT_INSERT_COLUMNS}
-      SELECT ${adminId}, 'qr', 'qr.revoked', 'success', 'qr_credential', "retired"."id"::text,
-        'QR credential revoked.', ${auditDetailsJson({ employeeId })}::jsonb
-      FROM "retired"
     )
     SELECT count(*)::int AS "n" FROM "retired"
   `);
 
-  return { retired: Number(rows[0]?.n ?? 0) };
+  const retired = Number(rows[0]?.n ?? 0);
+  logInfo("qr.credential_revoked", { employee_id: employeeId, admin_id: adminId, retired });
+
+  return { retired };
 }
 
 export type ScanResolution =

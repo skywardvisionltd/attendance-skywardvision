@@ -3,19 +3,14 @@ import { eq, sql, type SQL } from "drizzle-orm";
 import { executeRows, getDb } from "@/db/client";
 import { attendanceSessions, employees } from "@/db/schema";
 import { formatDuration, formatInstant } from "@/lib/time";
-import {
-  AUDIT_INSERT_COLUMNS,
-  auditDetailsJson,
-  auditSummary,
-} from "@/server/audit";
 import type { Settings } from "@/server/queries/settings";
 import { isLateInstant } from "@/server/queries/attendance";
 
 /**
  * Every mutation here is one data-modifying statement. The Neon HTTP driver has no transactions,
- * so check-in, check-out and correction each run as a single `WITH` chain: the session write, the
- * append-only event row and the audit entry either all happen or none do. Duplicate check-ins are
- * stopped by the unique index on `(employee_id, work_date)` — not by a disabled button.
+ * so check-in, check-out and correction each run as a single `WITH` chain: the session write and the
+ * append-only event row either both happen or neither does. Duplicate check-ins are stopped by the
+ * unique index on `(employee_id, work_date)` — not by a disabled button.
  */
 
 export type SessionSnapshot = {
@@ -126,8 +121,6 @@ export async function markCheckIn(input: {
   }
 
   const late = isLateInstant(occurredAt, settings);
-  const clock = formatInstant(occurredAt, settings.timezone);
-  const summary = `Check-in recorded for ${employee.fullName} (${employee.employeeCode}) at ${clock}.`;
 
   const kind = await outcomeRow<CheckInKind>(sql`
     WITH "existing" AS (
@@ -149,12 +142,6 @@ export async function markCheckIn(input: {
       )
       SELECT ${employeeId}::uuid, "created"."id", ${credentialId}::uuid, ${adminId}::uuid,
              'check_in', ${occurredAt}::timestamptz
-      FROM "created"
-    ), "logged" AS (
-      INSERT INTO "audit_entries" ${AUDIT_INSERT_COLUMNS}
-      SELECT ${adminId}::uuid, 'attendance', 'attendance.check_in', 'success',
-        'attendance_session', "created"."id"::text,
-        ${auditSummary(summary)}, ${auditDetailsJson({ employeeId, workDate, source, late })}::jsonb
       FROM "created"
     )
     SELECT CASE
@@ -191,10 +178,8 @@ export async function markCheckOut(input: {
   occurredAt: Date;
   credentialId?: string | null;
 }): Promise<CheckOutOutcome> {
-  const { sessionId, settings, adminId, occurredAt } = input;
+  const { sessionId, adminId, occurredAt } = input;
   const credentialId = input.credentialId ?? null;
-
-  const summary = `Check-out recorded at ${formatInstant(occurredAt, settings.timezone)}.`;
 
   const kind = await outcomeRow<CheckOutKind>(sql`
     WITH "target" AS (
@@ -220,12 +205,6 @@ export async function markCheckOut(input: {
       )
       SELECT "closed"."employee_id", "closed"."id", ${credentialId}::uuid, ${adminId}::uuid,
              'check_out', ${occurredAt}::timestamptz
-      FROM "closed"
-    ), "logged" AS (
-      INSERT INTO "audit_entries" ${AUDIT_INSERT_COLUMNS}
-      SELECT ${adminId}::uuid, 'attendance', 'attendance.check_out', 'success',
-        'attendance_session', "closed"."id"::text,
-        ${auditSummary(summary)}, ${auditDetailsJson({ sessionId })}::jsonb
       FROM "closed"
     )
     SELECT CASE
@@ -268,13 +247,8 @@ export async function correctSession(input: {
       ? null
       : Math.max(0, Math.floor((checkOutAt.getTime() - checkInAt.getTime()) / 1000));
 
-  const summary = `Attendance corrected: ${reason}`;
-
   const updated = await executeRows<{ id: string }>(sql`
-    WITH "before" AS (
-      SELECT "check_in_at", "check_out_at", "status", "late"
-      FROM "attendance_sessions" WHERE "id" = ${sessionId}::uuid
-    ), "updated" AS (
+    WITH "updated" AS (
       UPDATE "attendance_sessions" AS "s"
       SET "check_in_at" = ${checkInAt}::timestamptz,
           "check_out_at" = ${checkOutAt}::timestamptz,
@@ -305,27 +279,6 @@ export async function correctSession(input: {
         ('check_in'::attendance_event_type, ${checkInAt}::timestamptz),
         ('check_out'::attendance_event_type, ${checkOutAt}::timestamptz)
       ) AS "kind"("type", "at") ON "kind"."at" IS NOT NULL
-    ), "logged" AS (
-      INSERT INTO "audit_entries" ${AUDIT_INSERT_COLUMNS}
-      SELECT ${adminId}::uuid, 'attendance', 'attendance.corrected', 'success',
-        'attendance_session', "updated"."id"::text,
-        ${auditSummary(summary)},
-        ${auditDetailsJson({ reason, late })}::jsonb || jsonb_build_object(
-          'before', jsonb_build_object(
-            'checkInAt', to_char("was"."check_in_at" AT TIME ZONE 'UTC',
-                                 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-            'checkOutAt', to_char("was"."check_out_at" AT TIME ZONE 'UTC',
-                                  'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-            'status', "was"."status",
-            'late', "was"."late"),
-          'after', jsonb_build_object(
-            'checkInAt', ${checkInAt.toISOString()}::text,
-            'checkOutAt', ${checkOutAt === null ? null : checkOutAt.toISOString()}::text,
-            'status', ${checkOutAt === null ? "open" : "complete"}::text,
-            'late', ${late}::boolean)
-        )
-      FROM "updated"
-      JOIN "before" AS "was" ON true
     )
     SELECT "id" FROM "updated"
   `);

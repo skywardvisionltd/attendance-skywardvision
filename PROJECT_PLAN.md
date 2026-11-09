@@ -15,7 +15,6 @@ with a QR credential.
   department, search and department filters, each card opening the person's readable profile. The
   revocable `/directory/[token]` address remains for private or password-gated sharing.
 - Branded CR80 employee cards and profile documents, on screen and as PDFs.
-- An audit trail of every action that changed a credential, an attendance fact or a publication.
 - `/` is the employee directory, not a marketing page; admins reach the dashboard from the header.
 
 Explicitly out of scope: leave, payroll, loans, expenses, recruitment, performance, any HRMS
@@ -42,7 +41,6 @@ Time is stored UTC and rendered in the company timezone (`company_settings.timez
 | `qr_credentials` | Rotable QR credential per employee, sealed (hash + AES-256-GCM); one live row per employee. |
 | `attendance_sessions` | One employee per company work date: check-in, check-out, duration, lateness judged at the time, how it was recorded, who corrected it. |
 | `attendance_events` | Immutable check-in / check-out history, UTC, linked to the session, credential and admin behind it. |
-| `audit_entries` | Who did what to which record, with a reason where one applies. Never contains a secret. |
 | `share_tokens` | Issued public links (profile or directory), sealed the same way credentials are; live while unrevoked. |
 | `employee_public_profiles` | The per-field visibility map (`displayName`, `photograph`, `employeeCode`, `designation`, `department`, `email`, `phone`, `attendance`), publication state, directory opt-in, card QR choice, optional gate password, active link. The old free-text columns remain in the table, unread and unwritten. |
 | `employee_slugs` | Name-based readable address per employee: one active slug, retired slugs kept so an old link redirects to the current one. |
@@ -146,7 +144,8 @@ The completion module for Phase 4, not a fifth product area.
 - `/` is the public employee directory; `/employee/[slug]` is the readable profile. Active employees
   are given a unique name-based slug, published and listed when they are created or reactivated; a
   rename rotates the slug and keeps the old address redirecting. Deactivation unpublishes and
-  unlists. Password-protected profiles stay off the open directory and the slug route.
+  unlists. Password-protected profiles stayed off the open directory, and at the time did not answer
+  at the slug route either; the pass below reopened both.
 - The public profile shows only approved fields: photograph, name, employee code, designation,
   department, approved email/phone and an optional aggregate attendance summary. The free-text
   biography, skills and links sections were removed from every surface and admin form.
@@ -160,6 +159,56 @@ The completion module for Phase 4, not a fifth product area.
 - Schema: `0007_cold_galactus.sql` adds `employee_slugs`, backfills a slug for every existing
   employee, gives active employees a published+listed profile, and opens the directory. Additive;
   no employee, attendance or profile row was deleted.
+
+### Owner-requested pass — destructive actions, gates on open addresses, live charts · done
+
+Nine changes asked for in one pass. In giving them the owner withdrew the standing rule that no
+employee, attendance record or database reset may ever be destroyed; `AGENTS.md` carries the
+replacement under **Destructive actions**, and `docs/phase-roadmap.md` lists the same nine.
+
+- Four password-gated deletes: one employee (which also requires the person's typed full name), one
+  department (its people become "Untitled"), the attendance inside a reports window, and a whole-site
+  reset from settings. All destructive SQL sits in `src/server/deletion.ts` and runs through
+  `runInTransaction()` in `src/db/client.ts` — the only atomic multi-table write path in the app —
+  and each states in its confirmation how many rows it is about to remove.
+- `/employee/<slug>` is the address the admin copies first; `/p/<token>` still resolves underneath as
+  the unguessable fallback. The slug is edited on the profile screen — `/employee/` fixed, the last
+  segment typed — in place of "Generate new link", which survives as the repair path for a profile
+  that has lost its link.
+- A password set on the directory or on one profile now gates the open address as well: `/` and
+  `/employee/<slug>` render the same dialog, answered by the same token row, the same hash and the
+  same unlock cookie, and passing either entrance opens both.
+- The two Reports charts answer a hover, a tap or a keyboard focus with that day's or group's own
+  figures, taken from the rollups the query already returned.
+- A rewritten `not-found.tsx` for both audiences, and a new `global-error.tsx` for a failure inside
+  the root layout that no `error.tsx` can catch.
+- Schema: nothing. No table, column or migration — the deletes ride the existing foreign keys, and
+  "Untitled" is a label for `department_id IS NULL`, not a row to hold it.
+
+### Follow-up pass — directory listings, code order, the history removed · done
+
+Four more asks on the same work, all small.
+
+- A profile's own password is no longer a reason to hide it. `/` lists every published, listed,
+  active employee, and the page behind the card asks for the password exactly as it does for a
+  visitor who arrives at the address directly, so the two entrances behave the same way again. The
+  company-wide directory password still gates the whole listing — that behaviour was kept as it was.
+- Public profiles are ordered by employee code, not name: `length(employee_code), employee_code`, so
+  `SV-2` does not file after `SV-10`. The same order drives the admin roster and the public
+  directory, and the roster screen gained a Code column (on a phone it sits under the name).
+- `BreakdownBars` keyed its list rows after spreading the hover handlers, so React saw no key and
+  warned on the dashboard. The key now comes first, as `ActivityBars` already did.
+- **The activity history is gone**, at the owner's request: `/dashboard/audit-logs` and its detail
+  page and CSV export, the nav entry, `src/server/audit.ts` as the writer of record, every
+  `recordAudit()` call, and the `audit_entries` table with its two enums. `src/server/log.ts` is now
+  the only logging, and it carries the refusals worth an operator's attention — a bad sign-in, a
+  refused scan, a failed password confirmation, a file handed out. Nothing else remembers who changed
+  what: a delete reports its counts on screen and leaves no trace afterwards. This is the honest cost
+  of the request, and `docs/security-guidelines.md` says so rather than implying the guarantee
+  survived.
+- Schema: `0008_slow_sprite.sql` drops `audit_entries` CASCADE and the
+  `audit_event_category` / `audit_event_outcome` enums. Applied to the live branch after
+  `npm run db:backup` snapshotted its 2 399 rows to `.qa/backups/`. Nothing else was touched.
 
 ### Phase 5 — not planned
 

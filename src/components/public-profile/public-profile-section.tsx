@@ -11,6 +11,7 @@ import {
   ProfilePasswordForm,
   ProfileVisibilityForm,
 } from "@/components/public-profile/profile-forms";
+import { ProfileAddressForm } from "@/components/public-profile/profile-address-form";
 import { ShareLinkPanel, type ShareLinkView } from "@/components/public-profile/share-link-panel";
 import { formatInstant } from "@/lib/time";
 import { DEFAULT_PROFILE_VISIBILITY } from "@/server/validation";
@@ -26,7 +27,11 @@ const noLink: ShareLinkView = { state: "none", url: null, issuedAt: null };
 
 /**
  * The whole public-facing side of one employee, on their record. Text, visibility and access are
- * edited here; the address itself only ever appears in server-rendered markup.
+ * edited here; the private share address only ever appears in server-rendered markup.
+ *
+ * Two addresses are shown, deliberately: the readable `/employee/<slug>` one is what the admin
+ * hands out and copies, and the `/p/<token>` link stays available as an unguessable fallback for
+ * anything already printed. The slug is the address being edited; the token is the secret.
  *
  * `profile` is null until the first write creates the row, so opening an employee never leaves a
  * blank profile behind on the roster.
@@ -35,12 +40,15 @@ export function PublicProfileSection({
   profile,
   employee,
   publicAddress,
+  slug,
   timeZone,
 }: {
   profile: ProfileAdminView | null;
   employee: { id: string; fullName: string; status: "active" | "inactive" };
   /** The readable `/employee/<slug>` address, already absolute. */
   publicAddress: string | null;
+  /** The slug on its own, so the editor can pre-fill it. */
+  slug: string | null;
   timeZone: string;
 }) {
   const facts = {
@@ -49,6 +57,10 @@ export function PublicProfileSection({
     hasLink: profile?.link.state === "live",
     status: profile?.status ?? "draft",
   };
+
+  const addressView: ShareLinkView = publicAddress
+    ? { state: "live", url: publicAddress, issuedAt: null }
+    : noLink;
 
   return (
     <div className="flex flex-col gap-4">
@@ -60,33 +72,56 @@ export function PublicProfileSection({
       <Card>
         <CardHeader
           action={profile ? statusBadge[profile.status] : <Badge tone="neutral">Not started</Badge>}
-          description="Anyone holding the address sees exactly the fields ticked below."
-          title="Share link"
+          description="The address to hand out, and the private link that sits behind it."
+          title="Public address"
         />
         <div className="flex flex-col gap-4">
           <ShareLinkPanel
             description={
               profile?.passwordProtected
-                ? "This link is password protected, so visitors are asked for the password set below."
-                : "Anyone with this address can open the profile — no password is set."
+                ? "A password is set on this profile, so visitors are asked for it here too."
+                : "Anyone who types this address can open the profile — no password is set."
             }
-            label="Public address"
-            link={profile?.link ?? noLink}
+            fieldId="profile-address-field"
+            label="Share this address"
+            link={addressView}
             timeZone={timeZone}
           />
-          <ProfileLinkActions facts={facts} />
 
-          {publicAddress ? (
-            <div className="rounded-[8px] border border-line bg-canvas px-3 py-2.5">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-soft">
-                Readable address
-              </p>
-              <p className="numeric mt-1 break-all text-xs font-medium text-navy">{publicAddress}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-ink-faint">
-                Works while this profile is published — it needs no share link or password.
-              </p>
-            </div>
-          ) : null}
+          <div className="rounded-[8px] border border-line bg-canvas px-3.5 py-3.5">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-soft">
+              Customise the address
+            </p>
+            <p className="mt-1 mb-3 text-[11px] leading-relaxed text-ink-faint">
+              This replaces generating a new link. The address you already shared keeps working: the
+              old one forwards here.
+            </p>
+            <ProfileAddressForm
+              currentSlug={slug}
+              employeeId={employee.id}
+              origin={publicAddress ? new URL(publicAddress).origin : ""}
+            />
+          </div>
+
+          <div className="border-t border-line-soft pt-4">
+            <ShareLinkPanel
+              description={
+                profile?.passwordProtected
+                  ? "This private link is password protected, so visitors are asked for the password set below."
+                  : "Anyone holding this unguessable address can open the profile — no password is set."
+              }
+              fieldId="private-link-field"
+              label="Private link"
+              link={profile?.link ?? noLink}
+              timeZone={timeZone}
+            />
+            <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
+              The same profile at a random address. Nothing depends on it: it exists so a printed
+              card or an old message still opens after the readable address changes.
+            </p>
+          </div>
+
+          <ProfileLinkActions facts={facts} />
 
           {!profile ? (
             <p className="text-xs leading-relaxed text-ink-faint">

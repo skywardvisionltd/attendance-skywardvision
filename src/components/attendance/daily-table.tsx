@@ -6,6 +6,7 @@ import { EmployeeIdentity } from "@/components/employee/employee-identity";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableShell, Td, Th, THead, Tr } from "@/components/ui/table";
 import { formatClock, formatDuration } from "@/lib/time";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import type { DailyRosterRow } from "@/server/queries";
 
 /**
@@ -162,7 +163,7 @@ export function DailyAttendanceTable({
                       {row.departmentName ? (
                         <span className="text-ink">{row.departmentName}</span>
                       ) : (
-                        <span className="text-ink-faint">No department</span>
+                        <span className="text-ink-faint">{UNTITLED_DEPARTMENT}</span>
                       )}
                     </Td>
                     <Td className="numeric whitespace-nowrap">

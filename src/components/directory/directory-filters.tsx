@@ -2,6 +2,7 @@
 
 import { XCircle } from "lucide-react";
 import { FilterChoice, SearchBox, useFilterParams } from "@/components/ui/filter-controls";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 
 const KEYS = ["q", "department"];
 
@@ -28,7 +29,7 @@ export function DirectoryFilters({
           allLabel="All departments"
           className="col-span-2 sm:col-span-1"
           label="Department"
-          options={[...departments, { value: "none", label: "No department" }]}
+          options={[...departments, { value: "none", label: UNTITLED_DEPARTMENT }]}
           paramKey="department"
         />
         {isFiltered(KEYS) ? (

@@ -9,6 +9,7 @@ import {
   saveProfileVisibility,
   setCardProfileQr,
   setDirectoryListing,
+  setProfileAddress,
   setProfilePassword,
   unpublishProfile,
 } from "@/server/profiles";
@@ -41,6 +42,32 @@ function text(formData: FormData, key: string): string {
 
 function employeeIdFrom(formData: FormData) {
   return employeeRefSchema.safeParse({ employeeId: text(formData, "employeeId") });
+}
+
+/**
+ * Moves an employee's readable address. A slug is not a secret, so the confirmation can name the
+ * new path — unlike every action that touches a share token, which never returns the address.
+ */
+export async function setProfileAddressAction(
+  _previous: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const admin = await requireAdmin();
+
+  const ref = employeeIdFrom(formData);
+  if (!ref.success) return { ok: false, errors: fieldErrors(ref.error.issues) };
+
+  const requested = text(formData, "slug");
+  if (!requested.trim()) {
+    return { ok: false, errors: { slug: ["Enter an address, or leave it as it is."] } };
+  }
+
+  const result = await setProfileAddress(ref.data.employeeId, admin.id, requested);
+  revalidateProfile(ref.data.employeeId);
+
+  return result.ok
+    ? { ok: true, message: `Public address is now /employee/${result.slug}.` }
+    : { ok: false, errors: { slug: [result.message] } };
 }
 
 /**
@@ -109,12 +136,12 @@ export async function setCardProfileQrAction(
 }
 
 export async function publishProfileAction(employeeId: string): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const ref = employeeRefSchema.safeParse({ employeeId });
   if (!ref.success) return { ok: false, errors: fieldErrors(ref.error.issues) };
 
-  const { linkCreated } = await publishProfile(ref.data.employeeId, admin.id);
+  const { linkCreated } = await publishProfile(ref.data.employeeId);
   revalidateProfile(ref.data.employeeId);
 
   return {
@@ -126,12 +153,12 @@ export async function publishProfileAction(employeeId: string): Promise<FormStat
 }
 
 export async function unpublishProfileAction(employeeId: string): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const ref = employeeRefSchema.safeParse({ employeeId });
   if (!ref.success) return { ok: false, errors: fieldErrors(ref.error.issues) };
 
-  await unpublishProfile(ref.data.employeeId, admin.id);
+  await unpublishProfile(ref.data.employeeId);
   revalidateProfile(ref.data.employeeId);
 
   return { ok: true, message: "Unpublished. The share link no longer opens the profile." };
@@ -142,12 +169,12 @@ export async function unpublishProfileAction(employeeId: string): Promise<FormSt
  * needs when a link has already been forwarded somewhere.
  */
 export async function revokeProfileLinkAction(employeeId: string): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const ref = employeeRefSchema.safeParse({ employeeId });
   if (!ref.success) return { ok: false, errors: fieldErrors(ref.error.issues) };
 
-  const hadLink = await revokeProfileLink(ref.data.employeeId, admin.id);
+  const hadLink = await revokeProfileLink(ref.data.employeeId);
   revalidateProfile(ref.data.employeeId);
 
   return {
@@ -159,12 +186,12 @@ export async function revokeProfileLinkAction(employeeId: string): Promise<FormS
 }
 
 export async function regenerateProfileLinkAction(employeeId: string): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const ref = employeeRefSchema.safeParse({ employeeId });
   if (!ref.success) return { ok: false, errors: fieldErrors(ref.error.issues) };
 
-  const { status } = await regenerateProfileLink(ref.data.employeeId, admin.id);
+  const { status } = await regenerateProfileLink(ref.data.employeeId);
   revalidateProfile(ref.data.employeeId);
 
   return {

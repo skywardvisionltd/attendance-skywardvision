@@ -37,8 +37,8 @@ export async function regenerateQrAction(
 }
 
 /**
- * Retires the live credential without issuing a replacement: the card stops being accepted and
- * the history is kept, which is what "revoke" has to mean for an audit trail.
+ * Retires the live credential without issuing a replacement: the card stops being accepted and the
+ * credential row stays, with the date it was revoked.
  */
 export async function revokeQrAction(
   _previous: FormState,

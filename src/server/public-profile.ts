@@ -5,6 +5,7 @@ import { attendanceSessions, departments, employees, employeePublicProfiles } fr
 import { firstOfMonth, shiftCalendarDate } from "@/lib/date-range";
 import { type PublicPeriod } from "@/server/validation";
 import { normaliseVisibility } from "@/server/profiles";
+import { readableProfileGate } from "@/server/share-links";
 import { resolveEmployeeSlug } from "@/server/slugs";
 
 /**
@@ -72,15 +73,22 @@ export function toPublicProfileView(source: PublicProfileSource): PublicProfileV
   };
 }
 
+/**
+ * The answers a readable address can give. `locked` carries only the gate reference — which token
+ * row the typed password will be checked against — and no part of the person at all.
+ */
 export type PublicProfileBySlug =
   | { kind: "ok"; profile: PublicProfileView; slug: string }
+  | { kind: "locked"; reference: string }
   | { kind: "moved"; toSlug: string }
   | { kind: "unavailable" };
 
 /**
  * The published page behind `/employee/<slug>`. A retired slug answers with the person's current
- * address so an old shared URL keeps working. Password-protected profiles are not served here:
- * their gate is bound to a private token, and this path must not become a way around it.
+ * address so an old shared URL keeps working. Where the profile carries a gate password nothing of
+ * the person is projected at all: the reader gets the same dialog the private link shows, answered
+ * by the same password and the same unlock cookie, so the readable path is a second entrance to one
+ * gate rather than a way around it.
  */
 export async function readPublicProfileBySlug(slug: string): Promise<PublicProfileBySlug> {
   const resolution = await resolveEmployeeSlug(slug);
@@ -94,6 +102,7 @@ export async function readPublicProfileBySlug(slug: string): Promise<PublicProfi
     .select({
       ...publicProfileColumns,
       passwordHash: employeePublicProfiles.passwordHash,
+      tokenId: employeePublicProfiles.activeTokenId,
     })
     .from(employeePublicProfiles)
     .innerJoin(employees, eq(employees.id, employeePublicProfiles.employeeId))
@@ -107,7 +116,12 @@ export async function readPublicProfileBySlug(slug: string): Promise<PublicProfi
     )
     .limit(1);
 
-  if (!row || row.passwordHash) return { kind: "unavailable" };
+  if (!row) return { kind: "unavailable" };
+
+  const gate = await readableProfileGate(row.tokenId, row.passwordHash);
+
+  if (gate.kind === "locked") return { kind: "locked", reference: gate.reference };
+  if (gate.kind === "unavailable") return { kind: "unavailable" };
 
   return { kind: "ok", profile: toPublicProfileView(row), slug };
 }

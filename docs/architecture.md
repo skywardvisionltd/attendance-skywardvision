@@ -93,27 +93,30 @@ that floor, which is why nothing here chases a render-time micro-optimisation.
 
 What the code does about it:
 
-- **One round trip per read.** A screen issues one query (the history screen runs its page and its
-  counts concurrently with `Promise.all`), and there is no `use cache` anywhere: every number on
-  screen is a live read, which is the trade the data-honesty rule asks for.
-- **One statement per write.** The HTTP driver cannot span statements in a transaction, so a change
-  and its audit row are written by one CTE. That removes a round trip *and* makes a half-recorded
-  write impossible.
-- **Every list is bounded.** 25 events per history page, paged rosters and directory lists, the
-  activity CSV capped at `AUDIT_EXPORT_CAP` (5000 rows, with `capped: true` recorded in the audit row
-  about the download), and the photograph fetch length-capped before a single byte is parsed.
-- **Indexes match the screen's shape.** `(category, created_at)` and `(admin_id, created_at)` for the
-  history filters, a partial `(outcome, created_at) WHERE outcome <> 'success'` because only the
-  non-success rows are ever listed alone, `(created_at)` for the unfiltered default page, plus the
-  session, credential and share-link indexes in `database-schema.md`.
+- **One round trip per read.** A screen issues one query (the attendance screen fetches its
+  departments, roster, summary and session rows concurrently with `Promise.all`), and there is no
+  `use cache` anywhere: every number on screen is a live read, which is the trade the data-honesty
+  rule asks for.
+- **One statement per write.** The HTTP driver cannot span statements in a transaction, so a
+  check-in is one CTE that writes the session row and its proving event together and returns which
+  of the three outcomes happened. That removes a round trip *and* makes a half-recorded write
+  impossible. Where one operation genuinely spans tables — the destructive deletes — the statements
+  go through `runInTransaction()` in `src/db/client.ts`, which uses the raw driver's transaction
+  endpoint: all-or-nothing, and `scripts/_test_deletions.mts` proves the rollback.
+- **Every list is bounded.** 12 rows on the roster page, the attendance table clamped between 10 and
+  200 rows a page (default 50), 25 rows per reports-breakdown page, the directory capped at 200
+  matches with a "showing the first 200" line under it, and the photograph fetch length-capped before
+  a single byte is parsed.
+- **Indexes match the screen's shape.** `(employee_id, work_date)` unique on `attendance_sessions`
+  plus `(work_date)` for the day view, `(employee_id, occurred_at)` and `(occurred_at)` on
+  `attendance_events`, the partial unique `qr_credentials_one_live_per_employee`,
+  `share_tokens_token_hash_unique`, and the indexes `database-schema.md` lists per table.
 
-Verified with `EXPLAIN (ANALYZE, BUFFERS)` against the live branch rather than assumed. The default
-history page (no filter, newest 25) does a backward index scan on `audit_entries_created_idx`,
-touches 10 shared blocks, reads 0 from disk and executes in 0.067 ms; the same page filtered to
-`category = 'public_profile'` scans `audit_entries_category_created_idx`, 7 blocks, 0.06 ms. Neither
-sorts the table — the index supplies the order — and in both plans the `LEFT JOIN admins` disappeared
-into Postgres's foreign-key join removal. At 1 266 audit rows these numbers say nothing about scale;
-they say the access path is the one intended.
+What has not been measured: the `EXPLAIN (ANALYZE, BUFFERS)` runs recorded here were made against the
+activity-history queries, and that table was dropped with the feature (migration
+`0008_slow_sprite.sql`), so the numbers went with it. The access paths above are read from
+`src/db/schema.ts` and matched against the queries by hand; nothing re-confirms them against the live
+branch, though `scripts/_qa_db_integrity.mts` does check that schema, database and Drizzle agree.
 
 What has not been done, deliberately: no query cache, no read replica, no CDN, no load test, and no
 `SELECT *` widened to cover a screen that needs eight columns.
@@ -151,7 +154,9 @@ The portal hands out two unguessable strings and keeps neither in the clear.
 Different keys, different tables, different code paths: a profile link never authenticates a scan
 and a scanned credential never resolves a page. The plaintext exists in exactly two places — inside
 the sealed columns, and in the HTML of the admin's own screen so it can be copied — never in a
-query string the server logs, an export, an audit row, or a console line in any harness.
+query string the server logs, an export, a process-log line, or a console line in any harness. The
+process log does carry row ids — `employee_id`, `admin_id`, the share link's `share_tokens` row id —
+because an id names a record without disclosing a secret.
 
 A share link is a bearer token, so the shape is checked before the database is touched
 (`isShareToken`), and the row is looked up by hash — a leaked `share_tokens` table still would not
@@ -174,6 +179,45 @@ prints it. Two rules keep the artefacts honest:
   live token plus its gate) before writing a byte. `/p/[token]/attendance/export` on a closed or
   gated link returns the gate, not a file.
 
+## Operational logging (`src/server/log.ts`)
+
+Since the activity history was removed at the owner's request, the process log is the only record this
+application keeps of anything. It answers *is this deployment working, and what just refused* — not
+*who changed what*, which nothing answers any more (see §5 of
+[`security-guidelines.md`](security-guidelines.md)).
+
+- One JSON object per line: `{ ts, level, msg, ...context }`, levels `debug|info|warn|error|critical`.
+  `warn` and above go to stderr, the rest to stdout, so a drain can split them by stream.
+- `LOG_LEVEL` raises the threshold (default `info`); `LOG_ENABLED=0` silences it entirely.
+- A context key matching
+  `password|passwd|secret|token|credential|cookie|authorization|api_key|hash|ciphertext|cipher|otp|connection|database_url`
+  is written as `"[redacted]"` rather than dropped, so the shape of the call survives; arrays and
+  plain objects become a count, an `Error` becomes `Name: message` truncated at 300 characters
+  because a stack trace repeats file paths and a driver's message can quote the connection string it
+  failed to open, and one line carries at most 12 context keys.
+- The event names that exist today, each read out of the source that writes it:
+
+| Event | Level | Fields | Written by |
+| --- | --- | --- | --- |
+| `auth.login_failed`, `auth.login_blocked` | warn | none — neither the address nor the typed email is kept | `src/server/actions/auth.ts` |
+| `admin.confirm_failed` | warn | `action` = the scope being confirmed (`employee.delete`, `department.delete`, `attendance.delete_range`, `site.reset`) | `src/server/confirm-password.ts` |
+| `qr.scan_rejected` | warn | `reason` (`unreadable`, `unknown`, `revoked`, `inactive`, `missing_employee`), `stage` (`confirm` when the dialog was posted) | `src/server/actions/attendance.ts` |
+| `qr.credential_issued`, `qr.credential_revoked` | info | `employee_id`, `admin_id`, and for a revoke the count retired | `src/server/qr.ts` |
+| `share.unlock_failed`, `share.unlock_blocked` | warn | `kind` of the share, or the first 40 characters of the gate reference | `src/server/actions/share.ts` |
+| `share.token_unreadable` | warn | `link_id` | `src/server/share-tokens.ts` |
+| `export.downloaded` | info | `action` = `export.<kind>.<format>` (`report`, `employee_attendance`, `employee_profile`, `qr_card`), `entity_id`, `admin_id`, plus what the caller added: row count and window for a report or an attendance export, `scope` for a profile PDF. The admin's name and the human-readable summary the dialog shows are deliberately not logged | `src/server/exports/download.ts` |
+| `public.summary_downloaded`, `public.slug_summary_downloaded` | info | `profileId` or `employeeId`, and the period asked for | the two public attendance export routes |
+| `health.database_unreachable` | critical | `probe` | `src/app/api/health/route.ts` |
+
+- A successful sign-in, an employee created, a profile published, a settings change and a completed
+  destructive action write **no** log line at all. Those are the facts the removed history table used
+  to hold, and they are gone; `qr.ts` is the one place that still names its actor in the log, and only
+  because a credential issue has no other record.
+- **No external monitoring provider is configured.** `emit` in `log.ts` is the single place one would
+  attach; adding a vendor is a deliberate decision, not a default, and the project rule says not to
+  introduce unnecessary external services. No log shipping target exists — see §9 of
+  [`deployment.md`](deployment.md).
+
 ## Deliberate limits
 
 - A profile must be published before its public documents are offered: an unpublished profile
@@ -181,8 +225,9 @@ prints it. Two rules keep the artefacts honest:
 - A closed share link answers status 200 with the "This link no longer opens" panel, deliberately —
   a 404 would confirm which addresses once existed, and under Cache Components a streamed not-found
   render leaves a visitor without JavaScript staring at a blank page.
-- The audit trail is written and verified by the suites but has no admin screen; read it with
-  `npm run db:studio`.
+- There is no history table and no history screen. Who changed what is answered by nobody: the
+  process log carries refusals and downloads, not successes. `npm run db:studio` shows the current
+  rows, which is the closest thing left to an account of the past.
 - Photographs are an https URL an admin pastes (`employees.photo_url`), fetched for PDFs through the
   SSRF-guarded `exports/photo.ts`. There is no upload path — that needs object storage.
 - Attendance is only ever recorded through the explicit check-in / check-out flow on the scanner (or

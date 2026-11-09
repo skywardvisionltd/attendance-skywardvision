@@ -17,12 +17,18 @@ export type ShareLinkView = {
  */
 export function ShareLinkPanel({
   description,
+  fieldId = "share-link-field",
   label,
   link,
   timeZone,
 }: {
   label: string;
   description: string;
+  /**
+   * The employee page shows two of these at once, so the id cannot be hardcoded: two inputs with
+   * one id leaves the second without a label for a screen reader.
+   */
+  fieldId?: string;
   link: ShareLinkView;
   timeZone: string;
 }) {
@@ -45,11 +51,11 @@ export function ShareLinkPanel({
 
   return (
     <div className="flex flex-col gap-3" data-share-link>
-      <Field htmlFor="share-link-field" label={label}>
+      <Field htmlFor={fieldId} label={label}>
         <div className="flex flex-wrap items-center gap-2">
           <input
             className={`${controlClass} numeric min-w-0 flex-1 text-xs`}
-            id="share-link-field"
+            id={fieldId}
             readOnly
             value={link.url}
           />

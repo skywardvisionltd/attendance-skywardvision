@@ -5,6 +5,7 @@ import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Field, FormActions, Input, Select } from "@/components/ui/field";
+import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { Avatar } from "@/components/ui/avatar";
 import { createEmployeeAction, updateEmployeeAction } from "@/server/actions/employees";
 import type { FormState } from "@/server/actions/auth";
@@ -99,7 +100,7 @@ export function EmployeeForm({
               invalid={Boolean(errors.departmentId)}
               name="departmentId"
             >
-              <option value="">No department</option>
+              <option value="">{UNTITLED_DEPARTMENT}</option>
               {departments.map((department) => (
                 <option key={department.value} value={department.value}>
                   {department.label}

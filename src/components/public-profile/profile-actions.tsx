@@ -60,11 +60,13 @@ function confirmCopy(mode: Exclude<LinkMode, "publish">, facts: ProfileFacts) {
       title: facts.hasLink ? "Generate a new link?" : "Generate a share link?",
       description: facts.hasLink ? (
         <>
-          A new address is created for {strong} and the previous one stops working in the same step.
-          Anything already shared — printed cards, messages, bookmarks — has to be replaced.
+          A new private link is created for {strong} and the previous one stops working in the same
+          step. The readable <span className="numeric">/employee/</span> address keeps opening the
+          same page. Anything handed out as the private link — printed cards, messages, bookmarks —
+          has to be replaced.
         </>
       ) : (
-        <>A new address is created for {strong}. It only opens once the profile is published.</>
+        <>A new private link is created for {strong}. It only opens once the profile is published.</>
       ),
       confirm: facts.hasLink ? "Generate new link" : "Create link",
       variant: "primary" as const,
@@ -169,15 +171,20 @@ export function ProfileLinkActions({ facts }: { facts: ProfileFacts }) {
           </Button>
         )}
 
-        <Button
-          disabled={pending}
-          onClick={() => choose("regenerate")}
-          size="sm"
-          variant="secondary"
-        >
-          <RefreshCw className="size-4" aria-hidden />
-          {facts.hasLink ? "Generate new link" : "Generate link"}
-        </Button>
+        {/* Replaced by the address editor for a profile that already has a link: the readable
+            address is the one handed out now, and minting a fresh token is a repair job, not a
+            routine one. It stays available here for a link that is missing or unopenable. */}
+        {!facts.hasLink ? (
+          <Button
+            disabled={pending}
+            onClick={() => choose("regenerate")}
+            size="sm"
+            variant="secondary"
+          >
+            <RefreshCw className="size-4" aria-hidden />
+            Generate link
+          </Button>
+        ) : null}
 
         {facts.hasLink ? (
           <Button disabled={pending} onClick={() => choose("revoke")} size="sm" variant="danger">

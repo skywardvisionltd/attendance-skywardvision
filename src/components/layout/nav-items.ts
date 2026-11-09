@@ -6,7 +6,6 @@ import {
   Globe2,
   LayoutDashboard,
   ScanLine,
-  ScrollText,
   Settings,
   ShieldCheck,
   Users,
@@ -39,7 +38,6 @@ export const navSections: NavSection[] = [
       { href: "/dashboard/directory", label: "Public directory", icon: Contact },
       { href: "/dashboard/settings", label: "Company settings", icon: Settings, exact: true },
       { href: "/dashboard/settings/account", label: "Admin account", icon: ShieldCheck },
-      { href: "/dashboard/audit-logs", label: "Activity history", icon: ScrollText },
     ],
   },
 ];

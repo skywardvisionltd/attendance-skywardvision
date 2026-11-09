@@ -4,7 +4,7 @@ loadEnv({ path: ".env.local" });
 
 const { eq, sql } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
-const { auditEntries, employees } = await import("@/db/schema");
+const { employees } = await import("@/db/schema");
 const {
   ensureQrCredential,
   getQrCredentialView,
@@ -16,11 +16,8 @@ const {
 
 const CODE = "ZZ-QR-SELFTEST";
 
-/** Cascade removes the credentials; the audit rows are matched on the employee id in details. */
-async function cleanup(probeId?: string) {
-  if (probeId) {
-    await getDb().delete(auditEntries).where(sql`${auditEntries.details} ->> 'employeeId' = ${probeId}`);
-  }
+/** Cascade removes the credentials. */
+async function cleanup() {
   await getDb().delete(employees).where(eq(employees.employeeCode, CODE));
 }
 
@@ -80,27 +77,13 @@ expect("revoking leaves no live credential to show", view.state === "none" && vi
 expect("a revoked token stays revoked", (await resolveScannedToken(payloadTwo)).kind === "revoked");
 expect("something that is not our payload is refused before it is queried", (await resolveScannedToken("https://example.com/")).kind === "malformed");
 
-const audits = await getDb()
-  .select({ action: auditEntries.action, n: sql`count(*)`.as("n") })
-  .from(auditEntries)
-  .where(sql`${auditEntries.details} ->> 'employeeId' = ${probeId}`)
-  .groupBy(auditEntries.action);
-console.log("audit actions:", audits.map((a) => `${a.action} x${a.n}`).join(", ") || "none");
-const auditActions = new Set(audits.map((a) => a.action));
-expect("issuing, regenerating and revoking are all in the history", ["qr.issued", "qr.regenerated", "qr.revoked"].every((action) => auditActions.has(action)));
+await cleanup();
 
-await cleanup(probeId);
-
-const leftovers = await getDb()
-  .select({ n: sql`count(*)`.as("n") })
-  .from(auditEntries)
-  .where(sql`${auditEntries.details} ->> 'employeeId' = ${probeId}`);
 const creds = await getDb()
   .select({ n: sql`count(*)`.as("n") })
   .from(sql`"qr_credentials"`)
   .where(sql`"employee_id" = ${probeId}`);
-console.log("leftover audit rows:", leftovers[0]!.n, "leftover credentials:", creds[0]!.n);
-expect("the fixture leaves no audit rows behind", Number(leftovers[0]!.n) === 0);
+console.log("leftover credentials:", creds[0]!.n);
 expect("the fixture leaves no credentials behind", Number(creds[0]!.n) === 0);
 
 console.log(`\n${problems.length === 0 ? "QR CREDENTIAL CHECKS PASSED" : `QR CREDENTIAL CHECKS FAILED — ${problems.length} problem(s)`}`);

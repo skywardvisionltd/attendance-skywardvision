@@ -146,11 +146,17 @@ await profiles.saveProfileVisibility(subject.id, admin.id, {
   ...DEFAULT_PROFILE_VISIBILITY,
   attendance: true,
 });
-const published = await profiles.publishProfile(subject.id, admin.id);
+const published = await profiles.publishProfile(subject.id);
 
 const token = new URL(published.url).pathname.split("/").pop() ?? "";
 
 // ---------------------------------------------------------------- the card
+
+// This suite borrows a live employee rather than a fixture, so the card-profile switch is set to the
+// state the section below expects instead of being assumed from whatever an earlier run or the admin
+// screen left behind; the original value is put back at teardown.
+const cardQrWasOn = (await profiles.peekProfileAdminView(subject.id))?.cardProfileQr === true;
+await profiles.setCardProfileQr(subject.id, admin.id, false);
 
 const card = await get(`/dashboard/employees/${subject.id}/card-export`);
 expect("card export answers a PDF", card.code === 200 && card.type.startsWith("application/pdf"));
@@ -266,7 +272,7 @@ expect("the redirect is the summary page, where the gate lives", gated.location.
 expect("nothing is handed out with the redirect", gated.bytes.byteLength === 0);
 
 await profiles.setProfilePassword(subject.id, admin.id, null);
-await profiles.unpublishProfile(subject.id, admin.id);
+await profiles.unpublishProfile(subject.id);
 const afterUnpublish = await get(`${summaryPath}/export`);
 expect("a closed profile cannot be downloaded", afterUnpublish.code === 307);
 expect("and is sent to the profile page", afterUnpublish.location.endsWith(`/p/${token}`));
@@ -276,8 +282,9 @@ expect("the public document waits for publishing", draftPublicDoc.code === 409);
 
 // ---------------------------------------------------------------- teardown
 
-await profiles.setCardProfileQr(subject.id, admin.id, false);
+await profiles.setCardProfileQr(subject.id, admin.id, cardQrWasOn);
 await profiles.saveProfileVisibility(subject.id, admin.id, DEFAULT_PROFILE_VISIBILITY);
+console.log(`card profile QR restored to ${cardQrWasOn ? "on" : "off"}`);
 
 console.log("");
 if (problems.length > 0) {

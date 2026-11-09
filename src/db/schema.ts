@@ -35,38 +35,6 @@ export const attendanceSource = pgEnum("attendance_source", ["qr", "manual"]);
 export const shareKind = pgEnum("share_kind", ["profile", "directory"]);
 
 /**
- * Which part of the portal an audit entry belongs to. Fixed vocabulary rather than a free-text
- * prefix so the history screen can filter on it, and so a new module has to choose a bucket
- * instead of inventing one. `system` is the honest catch-all: rows written before Phase 5 had no
- * category, and anything genuinely unclassifiable lands here.
- */
-export const auditCategory = pgEnum("audit_event_category", [
-  "authentication",
-  "admin_account",
-  "employee",
-  "department",
-  "qr",
-  "attendance",
-  "public_profile",
-  "public_directory",
-  "export",
-  "settings",
-  "security",
-  "system",
-]);
-
-/**
- * How the action ended. A rejection is a fact worth keeping: `denied` means the actor was not
- * allowed, `failure` means the request was allowed but the database or the rules refused it.
- */
-export const auditOutcome = pgEnum("audit_event_outcome", [
-  "success",
-  "failure",
-  "denied",
-  "error",
-]);
-
-/**
  * Publication state of an employee's public profile. `draft` covers both "never published" and
  * "deliberately unpublished again": the link stops resolving, and `unpublished_at` records when.
  */
@@ -313,40 +281,6 @@ export const attendanceEvents = pgTable(
     ),
     index("attendance_events_occurred_idx").on(table.occurredAt),
     index("attendance_events_session_idx").on(table.sessionId),
-  ],
-);
-
-/**
- * Who did what to which record. Written by every module that changes a fact the company relies on:
- * credentials, attendance, publications, account and settings changes, exports and security rejects.
- * Append-only by design — no screen edits or deletes a row — and no secret ever lands in `details`.
- */
-export const auditEntries = pgTable(
-  "audit_entries",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    adminId: uuid("admin_id").references(() => admins.id, { onDelete: "set null" }),
-    category: auditCategory("category").notNull().default("system"),
-    action: text("action").notNull(),
-    outcome: auditOutcome("outcome").notNull().default("success"),
-    entityType: text("entity_type").notNull(),
-    entityId: text("entity_id").notNull(),
-    summary: text("summary").notNull(),
-    details: jsonb("details"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-      .notNull()
-      .defaultNow(),
-  },
-  (table) => [
-    index("audit_entries_entity_idx").on(table.entityType, table.entityId),
-    index("audit_entries_created_idx").on(table.createdAt),
-    // The history screen's default shape: one category, newest first inside a window.
-    index("audit_entries_category_created_idx").on(table.category, table.createdAt),
-    index("audit_entries_admin_created_idx").on(table.adminId, table.createdAt),
-    // Only the non-success rows are ever listed on their own, so only they need a partial index.
-    index("audit_entries_outcome_created_idx")
-      .on(table.outcome, table.createdAt)
-      .where(sql`${table.outcome} <> 'success'`),
   ],
 );
 

@@ -5,16 +5,24 @@ linked Neon branch. Results are copied from the logs in `.qa/`, not asserted fro
 suite has not been re-run since a change, the date in this file is the honest answer to "is it green
 for that change?".
 
-**Last full pass: 8 November 2026**, dev server on `:3111` for the HTTP and browser suites, and a
-production build on `:3112` for the timings in §7 of [`deployment.md`](deployment.md) and a repeat of
-the security probes. Nothing was published to any public origin.
+**Last full pass: 8 November 2026**, a production build on `:3210` for every HTTP and browser suite in
+§3–§5, and the numbers in §7 of [`deployment.md`](deployment.md) from the same build. The destructive
+pass — the four delete/reset controls, the charts, the gate and the 404 — was driven against that
+production server, not the dev server on `:3000`. Nothing was published to any public origin.
 
-The improvement pass on the same day re-ran every suite below and all passed. Those reruns were
-watched in the terminal rather than archived, so the times and counts quoted here come from the last
-saved run earlier the same day, and the linked `.qa/` log is that saved copy.
+The Activity History removal came after that pass. `scripts/_qa_phase5_audit.mts` and
+`scripts/_peek_audit.mts` are deleted, `scripts/_qa_db_integrity.mts` asks 17 questions rather than 19,
+and `scripts/_qa_regression.mts` runs thirteen non-browser suites rather than fourteen. **Nothing has
+been re-run since**, so every result in the tables below is the pre-removal number for a suite that is
+now slightly smaller, or a suite that no longer exists.
 
-Related: [`security-guidelines.md`](security-guidelines.md) · [`audit-logging.md`](audit-logging.md) ·
-[`deployment.md`](deployment.md) · [`phase-roadmap.md`](phase-roadmap.md)
+Browser markup is measured against a production build because a long-running `next dev` process keeps
+serving the partial-prerendered shell it captured before the change: against the dev server on `:3000`
+the reports charts render as zero bars while the same build renders thirteen. Restart the dev server
+before judging a chart, dialog or new page locally.
+
+Related: [`security-guidelines.md`](security-guidelines.md) · [`deployment.md`](deployment.md) ·
+[`phase-roadmap.md`](phase-roadmap.md) · [`architecture.md`](architecture.md) (operational logging)
 
 ---
 
@@ -22,17 +30,19 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`audit-logging.m
 
 | What | Command |
 | --- | --- |
-| All 13 non-browser suites in order | `node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
-| One suite | `NODE_OPTIONS="--conditions=react-server" node ./node_modules/tsx/dist/cli.mjs scripts/<name>.mts` |
-| A subset | `QA_SUITES=_test_qr,_qa_db_integrity node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
-| The three browser suites | the same command, one at a time — they each open a Chrome debug port |
+| All 13 non-browser suites in order | `APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
+| One suite | `APP_URL=http://localhost:3210 NODE_OPTIONS="--conditions=react-server" node ./node_modules/tsx/dist/cli.mjs scripts/<name>.mts` |
+| A subset | `QA_SUITES=_test_qr,_qa_db_integrity APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
+| The four browser suites | the same command, one at a time — they each open a Chrome debug port |
 
 Two rules that exist because breaking them produced false failures, not real ones:
 
 - **one regression run at a time**, and **one browser suite at a time**. The suites share the live
   rows, so an overlapping process can set a gate password the other one is still asserting against.
-- **the dev server has to be up on `:3111`** for anything that reads HTML. A suite that cannot reach
-  it fails loudly rather than skipping.
+- **a server has to be up and `APP_URL` has to name it** for anything that reads HTML. This pass used
+  `npx next start -p 3210` against a fresh production build rather than the dev server on `:3000`,
+  which answers with the shells it prerendered before the change. A suite that cannot reach `APP_URL`
+  fails loudly rather than skipping.
 
 ## 2. Data and flow suites (no browser, no HTML)
 
@@ -46,16 +56,16 @@ Two rules that exist because breaking them produced false failures, not real one
 | `_test_exports` | CSV/XLSX/PDF builders over a real dataset, and that a filter cannot widen an export past what the screen showed | PASS 7 s |
 | `_test_account` | admin credential rules on throwaway fixtures: scrypt hashing, session-version bump signing everyone else out, no dummy admin | PASS 13 s |
 | `_test_departments_settings` | department CRUD constraints and the singleton company settings row, both through the same statements the actions run | PASS 13 s |
-| `_qa_db_integrity` | 19 read-only questions against the live data — duration arithmetic, orphan rows, duplicate links, unique hashes, audit categories | PASS 8 s, 19/19 zero problems |
+| `_test_deletions` | the destructive paths on probe rows the suite creates: an employee delete emptying all seven tables including the live share-link row, a department delete that leaves its people unassigned, a reports-window delete that stops at its boundary, and a failing second statement rolling the first back | PASS — 19 checks |
+| `_qa_db_integrity` | 17 read-only questions against the live data — duration arithmetic, orphan rows, duplicate links, unique hashes. It asked 19 while `audit_entries` existed; the two audit aggregates left with the table | PASS 8 s, 19/19 zero problems — that was the 19-question version, and the 17-question version has not been re-run since the removal |
 
 ## 3. Screens and documents (HTML the server streamed)
 
 | Suite | Proves | Last result |
 | --- | --- | --- |
-| `_qa_public_pages` | visibility matrix, the allowlist DTO, gates, revocation, `noindex`, the summary periods, the readable `/employee/<slug>` address and its gate, and that an employee code, email or phone cannot reach a public page without approval | PASS 70 s |
+| `_qa_public_pages` | visibility matrix, the allowlist DTO, gates on both entrances, revocation, `noindex`, the summary periods, the readable `/employee/<slug>` address showing the same password dialog as the private link and landing back on itself, and that an employee code, email or phone cannot reach a public page without approval | PASS 70 s |
 | `_qa_admin_screens` | the admin side: roster, profile editor, directory controls, the addresses only ever rendered into the admin's own page, and a teardown that hands the borrowed profile and directory back | PASS 51 s |
 | `_qa_phase4_docs` | the four printed artefacts, unpacked from the PDF bytes: text, geometry, and that no internal identifier is printed | PASS 39 s |
-| `_qa_phase5_audit` | `/dashboard/audit-logs`: stats, table, detail, every filter, pagination, the audited CSV export and the mobile cards | PASS 24 s |
 
 ## 4. Browser suites (headless Chrome over CDP)
 
@@ -63,14 +73,17 @@ Two rules that exist because breaking them produced false failures, not real one
 | --- | --- | --- |
 | `_qa_viewports` | every screen at 360/375/390/430/768/1024/1280/1440 measured from clipped boxes, plus screenshots in `.qa/render` | PASS — 132 screen/width measurements, 0 failing, no browser console notices (`.qa/viewport-final.log`) |
 | `_qa_accessibility` | WCAG 2.2 AA measured in the rendered page: names, contrast against composited backgrounds, focus order and rings, target sizes, heading structure | PASS — 21 screens × 2 widths, 0 findings, worst text contrast 4.75:1 (`.qa/a11y-r7.log`) |
-| `_qa_click_through` | the profile panel driven by real DOM events: typed text, ticked boxes, confirm sheet, publish/revoke badge — each write checked in the page, in the server's own read and in the audit trail | PASS — 27 checks, 0 failures (`.qa/click-final.log`) |
+| `_qa_click_through` | the profile panel driven by real DOM events: typed text, ticked boxes, confirm sheet, publish/revoke badge — each write checked in the page and in the server's own read. It checked the audit trail as well until that table was dropped | PASS — 27 checks, 0 failures (`.qa/click-final.log`), counting the audit assertions that no longer exist; the current suite has not been re-run |
+| `_qa_owner_pass` | the destructive controls driven in the browser and then cancelled: every delete dialog read for what it promises and its password (and typed-name) gate, the settings reset card, the reports charts opened by hover and by Tab, the profile gate typed through, and the 404 — with the row counts of the reports window re-read afterwards to prove nothing went | PASS — 48 checks, 0 failures |
 
 ## 5. Security probes
 
 `_qa_security_probes` asks the running app, over HTTP and against the real branch: header set and
 values, valid/forged/expired/tampered/ghost/stale cookies, every admin read reached anonymously,
 token entropy and seal round trips, revocation enforced per request, hidden records absent from the
-directory, injection in paths and query strings, and no credential material in any page or audit row.
+directory, injection in paths and query strings, and no credential material in any page it fetches.
+No probe reads the process log, so the redaction in `src/server/log.ts` is reasoned about from the
+source rather than measured — see §11 of [`security-guidelines.md`](security-guidelines.md).
 
 | Run | Result |
 | --- | --- |
@@ -83,8 +96,8 @@ directory, injection in paths and query strings, and no credential material in a
 | --- | --- | --- |
 | Types | `npm run typecheck` | 0 errors |
 | Lint | `npm run lint` | silent, 0 warnings |
-| Production build | `npm run build` | succeeds, 36 route entries (improvement pass) |
-| Boots in production mode | `npm run start -- -p 3112` | `Ready in 594ms`; the security probes pass against the production build |
+| Production build | `npm run build` | succeeds, 36 route entries — 23 partial-prerendered, 11 dynamic handlers, 2 static |
+| Boots in production mode | `npx next start -p 3210` | `Ready in 486ms`, ~141 MB resident; the security probes pass against it |
 
 ## 7. Re-run keyed to what changed
 
@@ -95,11 +108,21 @@ directory, injection in paths and query strings, and no credential material in a
 | an admin screen's markup | `_qa_admin_screens`, then `_qa_viewports` and `_qa_accessibility` for that screen |
 | `globals.css` tokens or a button variant | `_qa_accessibility` — contrast is measured, not assumed |
 | `middleware.ts` / headers / session code | `_qa_security_probes` |
-| anything that writes a row | `_qa_phase5_audit` + `_qa_db_integrity` |
+| anything that writes a row | the matching `_test_*` suite + `_qa_db_integrity`. There is no audit suite to run any more, and nothing checks that a write left a trace behind |
+| `src/server/deletion.ts`, `confirm-password.ts` or a delete dialog | `_test_deletions`, then `_qa_owner_pass` for the dialog itself |
+| a chart, the 404 or the public gate markup | `_qa_owner_pass` |
 | a migration | read the SQL, `npm run db:backup`, then `_qa_db_integrity` against the branch |
 
 ## 8. What no suite covers, stated plainly
 
+- **The site reset.** `resetCompanyData()` is never called by a harness: it empties the branch it
+  runs against, and the probe-row pattern every other suite uses cannot survive it. Its guards —
+  password, the word `RESET`, the refusal to wipe an already-empty database — are read, not executed.
+- **A delete taken all the way.** `_qa_owner_pass` opens every destructive dialog in a real browser,
+  reads what it promises, checks the password and typed-name gates and cancels — and re-counts the
+  rows afterwards to prove nothing went. What no harness does is press the final button: an actual
+  deletion driven from a page. `_test_deletions` runs the same server functions with the same
+  arguments, so the write itself is proven, just not from the dialog.
 - **TLS and the proxy.** HSTS and the `x-forwarded-proto` branch are reasoned about in
   `security-guidelines.md` §5 and unmeasured here: everything above ran on loopback HTTP.
 - **Server actions from a hand-built request.** A forged action POST does not reach the action in dev,

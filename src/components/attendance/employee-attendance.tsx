@@ -152,8 +152,8 @@ export function EmployeeAttendance({
               >
                 employee attendance page
               </Link>{" "}
-              covers any period, carries the summary cards and downloads, and opens corrections with
-              the original events kept in the audit trail.
+              covers any period, carries the summary cards and downloads, and opens corrections
+              without deleting the events they replace.
             </p>
           </>
         )}

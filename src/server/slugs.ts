@@ -162,6 +162,75 @@ async function restoreSlug(slug: string): Promise<void> {
     .where(eq(employeeSlugs.slug, slug));
 }
 
+export type SlugEditResult =
+  | { ok: true; slug: string; changed: boolean }
+  | { ok: false; reason: "invalid" | "taken"; message: string };
+
+/**
+ * Moves an employee to an address the administrator chose, rather than one derived from their name.
+ * The previous address is retired, not deleted, so anything already shared keeps redirecting to the
+ * new one.
+ *
+ * A slug that any row has ever carried — including a retired one — is refused, because handing a
+ * dead address to a second person would send their visitors to somebody else.
+ */
+export async function setEmployeeSlug(
+  employeeId: string,
+  requested: string,
+): Promise<SlugEditResult> {
+  const slug = slugify(requested);
+
+  // `slugify` falls back to "employee" when nothing usable survives folding, so a request that has
+  // no latin letter or digit in it at all is rejected instead of silently becoming a generic name.
+  if (!/[a-z0-9]/.test(slug)) {
+    return {
+      ok: false,
+      reason: "invalid",
+      message: "That address needs at least one letter or number.",
+    };
+  }
+
+  if (slug.length < 2) {
+    return { ok: false, reason: "invalid", message: "That address is too short." };
+  }
+
+  const current = await activeEmployeeSlug(employeeId);
+  if (current === slug) return { ok: true, slug, changed: false };
+
+  if (await taken(slug)) {
+    return {
+      ok: false,
+      reason: "taken",
+      message: "Another profile already uses that address, or used it before.",
+    };
+  }
+
+  // One unretired row per employee is enforced by `employee_slugs_one_active_per_employee`, so the
+  // old address has to be retired before the new one can be inserted. If the insert fails, the old
+  // row goes back into service rather than leaving the person with no address at all.
+  if (current) {
+    await getDb()
+      .update(employeeSlugs)
+      .set({ retiredAt: new Date() })
+      .where(and(eq(employeeSlugs.employeeId, employeeId), isNull(employeeSlugs.retiredAt)));
+  }
+
+  try {
+    await getDb().insert(employeeSlugs).values({ slug, employeeId });
+    return { ok: true, slug, changed: true };
+  } catch (error) {
+    if (current) await restoreSlug(current);
+    if (isSlugConflict(error)) {
+      return {
+        ok: false,
+        reason: "taken",
+        message: "Someone claimed that address a moment ago. Try again.",
+      };
+    }
+    throw error;
+  }
+}
+
 export type SlugResolution = {
   employeeId: string;
   /** The address this person uses now; null only if the record lost every slug. */

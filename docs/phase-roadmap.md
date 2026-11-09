@@ -32,7 +32,7 @@ Everything an admin can see and change, on real queries, with no placeholder dat
 - **Employees**: list with search / status / department filters / sorting / pagination, mobile cards,
   add + edit forms (Zod, unique-code check, normalised email), detail page with identity header,
   live "today" status from `attendance_events`, history, and activate/deactivate behind a confirm
-  dialog. No destructive delete.
+  dialog. No destructive delete — that arrived with the owner's November 2026 authorisation below.
 - **Departments**: create, search, rename, activate/deactivate, live employee counts that link
   through to the filtered roster.
 - **Attendance** and **Reports**: date-range presets + custom window, employee / department / status
@@ -63,7 +63,7 @@ Attendance stopped being a read-only projection and became something the portal 
   `QR_CREDENTIAL_KEY` so the same QR can be redrawn), `scripts/ensure-qr-key.ts` / `npm run qr:key`,
   QR payload `skyward-attendance:v1:<token>` rendered as a real QR (`src/lib/qr-art.ts`) and served
   from `/api/employees/[id]/qr`. Rotate and revoke from the employee record, each writing an audit
-  row.
+  row then and a log line now.
 - **Scanner**: `/dashboard/scanner` — camera decode with `jsqr`, plus a manual search
   (`/api/employees/search`) for the kiosk-without-a-camera case. Check-in and check-out are explicit
   button presses; a scan alone records nothing. Rejection messages distinguish an unknown code, a
@@ -95,8 +95,9 @@ The unlisted, admin-approved public surface, plus the printed artefacts.
   `scripts/ensure-share-key.ts` / `npm run share:key`. A profile token and an attendance QR are two
   different systems with two different keys — neither page consults the other.
 - **Server layer**: `src/server/profiles.ts` (profile rows, per-field visibility map, publish /
-  unpublish / revoke / regenerate, every action audited), `src/server/directory.ts` (the singleton
-  switch, its link and password), `src/server/public-profile.ts` (the approved-fields DTO a public
+  unpublish / revoke / regenerate, each writing to the audit trail then in place),
+  `src/server/directory.ts` (the singleton switch, its link and password),
+  `src/server/public-profile.ts` (the approved-fields DTO a public
   page is allowed to render), `src/server/share-links.ts` (resolve a token, verify a gate password),
   `src/lib/share-access.ts` (the `sv_share` grant cookie, 8 hours, HMAC-sealed, per-link throttle).
 - **Public pages**: `/p/[token]` profile, `/p/[token]/attendance` the approved aggregate summary
@@ -129,21 +130,27 @@ The unlisted, admin-approved public surface, plus the printed artefacts.
 
 Gaps Phase 4 leaves, stated plainly: photo uploads still go through `employees.photo_url` as an https
 link rather than object storage, and a closed share link answers 200 instead of 404 by design. The
-third gap it names — no admin page over `audit_entries` — was closed in the phase close-out below.
+third gap it names — no admin page over `audit_entries` — was closed in the phase close-out below,
+and that page was removed again in November 2026 with the whole feature (§ "Activity History removed").
 
 ## Phase 4 close — security, privacy, the audit screen, production readiness · done
 
 The completion module: the trail became a screen, the assumptions became measurements, and the
-deployment became a procedure.
+deployment became a procedure. The two bullets below describe what that phase built; the trail and the
+screen were removed in November 2026 (§ "Activity History removed"), and the text stays because it is
+the record of what happened, not a description of what runs.
 
-- **Audit trail**: `audit_entries` gained `entity_type`, `entity_id`, `ip` and a `text` search
-  surface; every administrative write in `src/server/actions/*` and `src/server/*` now records one
-  row through the single writer `recordAudit()`, in one CTE with the business write it describes
-  because the Neon HTTP driver cannot span statements in a transaction.
+- **Audit trail**: `audit_entries` gained `category` and `outcome` as two enum types in
+  `0006_phase5_audit_history.sql`, alongside the `entity_type`, `entity_id`, `summary`, `details` and
+  `created_at` it already had, plus the three indexes the screen then queried through; every
+  administrative write in `src/server/actions/*` and `src/server/*` recorded one row through the single
+  writer `recordAudit()`, in one CTE with the business write it described because the Neon HTTP driver
+  cannot span statements in a transaction.
 - **The screen**: `/dashboard/audit-logs` — outcome stats, six filters, the six-column table with
   mobile cards beneath `sm`, 25 events a page, a detail page per event with its sanitised metadata,
-  and a CSV export of exactly the filtered view (capped at 5000 rows) that writes an audit row about
-  itself. `npm run db:studio` is no longer the only way to read the trail.
+  and a CSV export of exactly the filtered view (capped at 5000 rows) that wrote an audit row about
+  itself. `npm run db:studio` stopped being the only way to read the trail — until the trail and the
+  screen were both removed, and it stopped being possible to read it at all.
 - **Authorisation**: the last gap in the surface was the employee attendance-history segment, whose
   data read sat outside the page's own `requireAdmin()`; every sensitive operation now checks in the
   code that touches the data, not in a layout that a `<Suspense>` child can outrun.
@@ -157,21 +164,94 @@ deployment became a procedure.
 - **Measured, not claimed**: `scripts/_qa_viewports.mts` walks 16 screens plus the gate and the dead
   link at 360/375/390/430/768/1024/1280/1440; the new `scripts/_qa_accessibility.mts` audits the
   same screens for WCAG 2.2 AA in the browser (contrast from computed colours resolved through a
-  canvas, names, targets, focus, Tab walks); `scripts/_qa_db_integrity.mts` answers 19 integrity
-  questions in SQL against the live branch. `scripts/_qa_regression.mts` runs the thirteen
-  non-browser suites in order — 305 assertions, 0 failures on the last pass — and
-  `scripts/_measure_cold.mts` took the cold/warm numbers in `docs/deployment.md` §7 from a production
-  build, where the same probe suite re-ran at 159 passes and 1 skip.
+  canvas, names, targets, focus, Tab walks); `scripts/_qa_db_integrity.mts` answered 19 integrity
+  questions in SQL against the live branch, and `scripts/_qa_regression.mts` ran the fourteen
+  non-browser suites then in order — 305 assertions, 0 failures on that pass. Both counts are lower
+  now: thirteen suites and 17 questions, because `scripts/_qa_phase5_audit.mts` and the two audit
+  aggregates went with the feature. `scripts/_measure_cold.mts` took the cold/warm numbers in
+  `docs/deployment.md` §7 from a production build, where the same probe suite re-ran at 159 passes and
+  1 skip.
 - **What that testing changed in the design**: white text on the brand cyan measures 3.39:1 and the
   old `ink-faint` 3.03:1, both under the AA floor, so filled buttons, quiet helper copy and link
   text moved to darker tokens (`cyan-deep`, `cyan-press`, `ink-faint`) while cyan keeps its role as
-  the accent for graphics and indicators. `docs/security-guidelines.md`, `docs/audit-logging.md`,
-  `docs/deployment.md` and `docs/testing-checklist.md` are the written record.
+  the accent for graphics and indicators. `docs/security-guidelines.md`, `docs/deployment.md` and
+  `docs/testing-checklist.md` are the written record; `docs/audit-logging.md`, which was part of it
+  then, has since been deleted and what stayed true of it moved into
+  `docs/architecture.md` and `docs/security-guidelines.md`.
 
 Gaps this close-out leaves, stated plainly: no object storage for photographs, one admin role with no
-per-person permissions, no 2FA, a login throttle that lives in one process, no automatic audit
-retention, and a deployment that is prepared rather than performed. Each is written up where it
+per-person permissions, no 2FA, a login throttle that lives in one process, and a deployment that is
+prepared rather than performed. The gap it also names — no automatic audit retention — stopped being a
+gap when the audit trail itself was removed; see below. Each remaining item is written up where it
 belongs rather than glossed over.
+
+## Owner-requested changes after Phase 4 (November 2026)
+
+Nine changes, asked for in one pass. One of them withdrew a standing rule: the owner explicitly
+authorised destructive actions that `AGENTS.md` had forbidden, so the rule was rewritten rather than
+quietly ignored.
+
+- **Delete an employee** — the roster menu → `deleteEmployeeAction` → `deleteEmployeePermanently()`.
+  One transaction removes their attendance sessions and events, QR credentials, public profile,
+  every slug they ever held and the live share-link row. It asks for the administrator password
+  *and* the person's typed full name.
+- **Delete a department** — `deleteDepartmentAction`. Only the department goes; the
+  `ON DELETE SET NULL` key leaves every person alive and unassigned, which each screen now labels
+  "Untitled" (`src/lib/department-label.ts`) instead of inventing a row to hold that.
+- **Delete a reports window** — a "Delete this data" control beside the export links runs
+  `deleteAttendanceBetween()` over the filtered dates: password-confirmed, capped at one year, and
+  explicit that it clears the window company-wide rather than only the filtered people.
+- **Reset the site** — a danger card on `/dashboard/settings` behind the password and the word
+  `RESET`. `resetCompanyData()` empties the business tables and leaves `admins`, `company_settings`
+  and `directory_settings` so there is still a way back in. When this was written it also left
+  `audit_entries`, and that was the record of the call; the table was dropped in the pass below, so
+  nothing records a reset any more. No harness runs it; that would empty the branch it is testing.
+- **Charts that read themselves** — `activity-bars` and `breakdown-bars` are client components now.
+  Hovering, focusing or tapping a bar opens that day's or group's own figures, every line taken from
+  the rollup the query already returned.
+- **The readable address is now *the* public URL** — `/employee/<slug>` is what the profile screen,
+  the roster and the copy buttons offer first; `/p/<token>` stays valid underneath as the
+  unguessable fallback.
+- **A slug editor in place of "Generate new link"** — `/employee/` is fixed on the form and only the
+  last segment is typed. A rename retires the old slug, which keeps forwarding, and a slug that has
+  been used is never handed to someone else.
+- **Password gates on the open addresses** — `/` and `/employee/<slug>` answer a set password with
+  the same dialog the private link shows, backed by the same token row, the same hash and the same
+  unlock cookie. One pass opens either entrance for eight hours; a locked entrance projects none of
+  the person.
+- **A 404 that explains itself** — `src/app/not-found.tsx` rewritten for both audiences (directory
+  and admin sign-in), plus a new `src/app/global-error.tsx` for a failure inside the root layout,
+  which no `error.tsx` can catch.
+
+### Activity History removed (November 2026)
+
+Also asked for by the owner, after the four deletes above. The feature was not broken; it was unwanted.
+What went, and what is left:
+
+- **Out of `src/`** — `/dashboard/audit-logs` with its `[id]` detail page and its `export` route,
+  `src/components/audit/audit-filter-bar.tsx`, `src/lib/audit-filter-keys.ts`,
+  `src/server/queries/audit.ts`, `src/server/audit.ts` and every `recordAudit(...)` call site, plus the
+  sidebar entry that pointed at the page.
+- **Out of the database** — `drizzle/0008_slow_sprite.sql`: `DROP TABLE "audit_entries" CASCADE` and
+  the `audit_event_category` / `audit_event_outcome` types. Applied to the linked Neon branch with
+  `npm run db:migrate`. Eleven tables remain; whatever rows the trail held are gone with it, and the
+  honest record of that removal is the migration file and the `0008` row in
+  [`database-schema.md`](database-schema.md).
+- **Out of QA** — `scripts/_qa_phase5_audit.mts` and `scripts/_peek_audit.mts` deleted, and two audit
+  aggregates dropped from `scripts/_qa_db_integrity.mts`: seventeen questions, not nineteen.
+  `scripts/_qa_regression.mts` therefore runs thirteen non-browser suites, not fourteen.
+- **What is left is `src/server/log.ts` alone.** The security-shaped events that used to be rows are
+  log lines now — `auth.login_failed`, `auth.login_blocked`, `qr.scan_rejected`, `share.unlock_failed`,
+  `share.unlock_blocked`, `admin.confirm_failed` at warn; `qr.credential_issued`,
+  `qr.credential_revoked` and `export.downloaded` at info. "Operational logging" in
+  [`architecture.md`](architecture.md) lists what each carries and is the one place a log collector
+  would be attached.
+- **What was lost with it.** Nothing records a success any more: not a sign-in, an employee created, a
+  profile published, a settings change, or a completed destructive action. After a delete there is no
+  answer to who did it, when, or how much went. §5 and §12 of
+  [`security-guidelines.md`](security-guidelines.md) say what that means in operational terms. This was
+  a removal, not a switch — the writer, the table and the screen are gone, and nothing can be turned
+  back on.
 
 ## Phase 5 — if it ever happens
 

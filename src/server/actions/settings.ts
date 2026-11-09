@@ -1,24 +1,25 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 import { getDb } from "@/db/client";
 import { companySettings } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
-import { recordAudit } from "@/server/audit";
-import { getSettings, type Settings } from "@/server/queries/settings";
+import { confirmAdminPassword } from "@/server/confirm-password";
+import { readResetTally, resetCompanyData } from "@/server/deletion";
 import { fieldErrors, settingsSchema } from "@/server/validation";
 import type { FormState } from "@/server/actions/auth";
 
 /**
- * The company clock and the working week are what every late flag and report window is measured
- * against, so a change here belongs in the history — with the old and new values. None of it is
- * personal data, and "timezone changed" without saying from what would be useless to read later.
+ * Saves the company clock and the working week, which is what every late flag and report window is
+ * measured against. None of it is personal data.
  */
 export async function updateSettingsAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const parsed = settingsSchema.safeParse({
     companyName: String(formData.get("companyName") ?? ""),
@@ -33,8 +34,6 @@ export async function updateSettingsAction(
 
   if (!parsed.success) return { ok: false, errors: fieldErrors(parsed.error.issues) };
 
-  const before = await getSettings();
-
   // The settings row is a singleton: update id 1 rather than ever creating a second one.
   await getDb()
     .insert(companySettings)
@@ -44,37 +43,64 @@ export async function updateSettingsAction(
       set: { ...parsed.data, updatedAt: new Date() },
     });
 
-  const after = await getSettings();
-  const changed = diff(before, after);
-
-  await recordAudit({
-    adminId: admin.id,
-    category: "settings",
-    action: "settings.updated",
-    entityType: "company_settings",
-    entityId: "1",
-    summary:
-      changed.length > 0
-        ? `Company settings updated: ${changed.join(", ")}.`
-        : "Company settings saved unchanged.",
-    details: { changes: changed.length > 0 ? changed : ["none"] },
-  });
-
   redirect("/dashboard/settings?saved=1");
 }
 
-function diff(before: Settings, after: Settings): string[] {
-  const flat = (settings: Settings) =>
-    Object.fromEntries(
-      Object.entries(settings).map(([key, value]) => [
-        key,
-        Array.isArray(value) ? value.join(",") : String(value),
-      ]),
-    );
+/**
+ * The typed half of the reset dialog. The password is only length-checked here — it is verified
+ * against the stored hash by `confirmAdminPassword`, and nothing about it is kept either way.
+ */
+const resetConfirmSchema = z.object({
+  password: z.string().min(1, "Enter your password to confirm this action.").max(200),
+  confirmWord: z.string().trim().max(16, "That is not the word."),
+});
 
-  const from = flat(before);
-  const to = flat(after);
-  return Object.keys(to)
-    .filter((key) => from[key] !== to[key])
-    .map((key) => `${key}: ${from[key]} → ${to[key]}`);
+/**
+ * Empties the company in one transaction: roster, departments, attendance, QR credentials, public
+ * profiles, their addresses and every share link. The administrator account, these company settings
+ * and the directory configuration row are deliberately left alone — without them there would be no
+ * way back in.
+ *
+ * Two independent gates run before a single row is destroyed, in the cheap-first order: the typed
+ * word, then the throttled password check.
+ */
+export async function resetSiteAction(
+  password: string,
+  confirmWord: string,
+): Promise<FormState> {
+  const admin = await requireAdmin();
+
+  const parsed = resetConfirmSchema.safeParse({ password, confirmWord });
+  if (!parsed.success) return { ok: false, errors: fieldErrors(parsed.error.issues) };
+
+  if (parsed.data.confirmWord !== "RESET") {
+    return {
+      ok: false,
+      errors: { confirmWord: ["Type RESET in capital letters, exactly as shown."] },
+    };
+  }
+
+  const tally = await readResetTally();
+  if (!tally) return { ok: false, message: "The current records could not be counted. Nothing was removed." };
+
+  const total =
+    tally.employees + tally.departments + tally.attendanceSessions + tally.attendanceEvents +
+    tally.credentials + tally.profiles + tally.addresses + tally.links;
+
+  if (total === 0) {
+    return {
+      ok: false,
+      message: "There is nothing to reset — the database already holds no employees, departments or attendance.",
+    };
+  }
+
+  const confirmed = await confirmAdminPassword(admin.id, parsed.data.password, "site.reset");
+  if (!confirmed.ok) return { ok: false, errors: { password: [confirmed.message] } };
+
+  await resetCompanyData();
+
+  revalidatePath("/dashboard", "layout");
+  revalidatePath("/");
+
+  return { ok: true, message: "The site was reset. Your account and these settings were kept." };
 }

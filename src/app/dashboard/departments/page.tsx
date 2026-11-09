@@ -92,6 +92,7 @@ async function DepartmentList({ raw }: { raw: RawParams }) {
   ]);
   const created = readParam(raw, "created") === "1";
   const saved = readParam(raw, "saved") === "1";
+  const deleted = readParam(raw, "deleted") === "1";
 
   const shownAssigned = departments.reduce((total, item) => total + item.employeeCount, 0);
 
@@ -99,6 +100,11 @@ async function DepartmentList({ raw }: { raw: RawParams }) {
     <>
       {created ? <FlashMessage>Department added to the database.</FlashMessage> : null}
       {saved ? <FlashMessage>Department updated.</FlashMessage> : null}
+      {deleted ? (
+        <FlashMessage>
+          Department deleted. Any employee who was in it is now listed under Untitled.
+        </FlashMessage>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <Card>

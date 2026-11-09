@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
-import { recordAudit, recordSecurityAudit, securityContext } from "@/server/audit";
+import { logWarn } from "@/server/log";
 import { companyDayOf, formatInstant, instantFromClockText } from "@/lib/time";
 import { correctSession, markCheckIn, markCheckOut } from "@/server/attendance";
 import { getOpenSession, getSessionByDay, getSessionById } from "@/server/queries/attendance";
@@ -90,15 +90,6 @@ export async function markAttendanceAction(
           message: `This day is already complete (${outcome.checkInClock ?? "—"}) . Use a correction to change it.`,
         };
       case "inactive_employee":
-        await recordAudit({
-          adminId: admin.id,
-          category: "attendance",
-          action: "attendance.mark_rejected",
-          outcome: "denied",
-          entityType: "employee",
-          entityId: parsed.data.employeeId,
-          summary: "Attendance was refused for an inactive employee.",
-        });
         return { ok: false, message: "That employee is inactive, so attendance was not recorded." };
       default:
         return { ok: false, message: "That employee is not on the roster." };
@@ -136,33 +127,12 @@ export async function markAttendanceAction(
 
 /**
  * A credential that does not resolve is a security event, and the only thing worth recording is
- * *why* it failed. The scanned payload is a live-format secret, so it is never stored, quoted or
- * echoed into the history — `entityId` says which failure the scanner saw, nothing more.
+ * *why* it failed. The scanned payload is a live-format secret, so neither it nor the person it
+ * would have pointed at reaches the log — the reason says all there is safe to say.
  */
-async function recordScanRejection(
-  adminId: string,
-  reason: string,
-  detail: Record<string, unknown>,
-): Promise<void> {
-  await recordSecurityAudit({
-    adminId,
-    category: "security",
-    action: "qr.scan_rejected",
-    outcome: "denied",
-    entityType: "qr_credential",
-    entityId: reason,
-    summary: `A scanned code was refused: ${REJECTION_COPY[reason] ?? reason}.`,
-    details: { ...(await securityContext()), ...detail },
-  });
+function recordScanRejection(reason: string, stage?: string): void {
+  logWarn("qr.scan_rejected", stage ? { reason, stage } : { reason });
 }
-
-const REJECTION_COPY: Record<string, string> = {
-  unreadable: "it was not a Skyward credential at all",
-  unknown: "no live credential matched it",
-  revoked: "the credential had been revoked",
-  inactive: "the employee is marked inactive",
-  missing_employee: "it pointed at a record that no longer exists",
-};
 
 export type ScannedEmployee = {
   id: string;
@@ -193,7 +163,7 @@ export type ScanState =
  * nothing the client sends about an employee id is treated as proof.
  */
 export async function resolveScanAction(payload: string): Promise<ScanState> {
-  const admin = await requireAdmin();
+  await requireAdmin();
 
   const parsed = scanSchema.safeParse({ payload });
   if (!parsed.success) {
@@ -202,21 +172,21 @@ export async function resolveScanAction(payload: string): Promise<ScanState> {
 
   const resolution = await resolveScannedToken(parsed.data.payload);
   if (resolution.kind === "malformed" || resolution.kind === "unknown") {
-    await recordScanRejection(admin.id, resolution.kind === "malformed" ? "unreadable" : "unknown", {});
+    recordScanRejection(resolution.kind === "malformed" ? "unreadable" : "unknown");
     return { kind: "rejected", message: "No employee matches that code, or it belongs to another system." };
   }
   if (resolution.kind === "revoked") {
-    await recordScanRejection(admin.id, "revoked", {});
+    recordScanRejection("revoked");
     return { kind: "rejected", message: "That credential was revoked, so it no longer identifies anyone." };
   }
 
   const employee = await getEmployee(resolution.employeeId);
   if (!employee) {
-    await recordScanRejection(admin.id, "missing_employee", {});
+    recordScanRejection("missing_employee");
     return { kind: "rejected", message: "That credential points at a record that no longer exists." };
   }
   if (resolution.kind === "inactive" || employee.status !== "active") {
-    await recordScanRejection(admin.id, "inactive", { employeeId: employee.id });
+    recordScanRejection("inactive");
     return {
       kind: "rejected",
       message: `${employee.fullName} is marked inactive on the roster.`,
@@ -305,8 +275,7 @@ export async function recordScanAction(
 
   const resolution = await resolveScannedToken(scan.data.payload);
   if (resolution.kind !== "valid") {
-    await recordScanRejection(
-      admin.id,
+    recordScanRejection(
       resolution.kind === "revoked"
         ? "revoked"
         : resolution.kind === "inactive"
@@ -314,7 +283,7 @@ export async function recordScanAction(
           : resolution.kind === "malformed"
             ? "unreadable"
             : "unknown",
-      { stage: "confirm" },
+      "confirm",
     );
     return {
       ok: false,
@@ -395,7 +364,7 @@ export async function recordScanAction(
   return { ok: false, message: "That session was already closed." };
 }
 
-/** Manual correction: requires a reason, keeps the original events, and writes the audit trail. */
+/** Manual correction: requires a reason and keeps the original events. */
 export async function correctAttendanceAction(
   _previous: MarkState,
   formData: FormData,

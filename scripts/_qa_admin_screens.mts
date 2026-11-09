@@ -10,12 +10,11 @@ import { config as loadEnv } from "dotenv";
 loadEnv({ path: ".env.local" });
 
 const { createHmac } = await import("node:crypto");
-const { asc, desc, eq } = await import("drizzle-orm");
+const { asc, eq } = await import("drizzle-orm");
 const { getDb } = await import("@/db/client");
 const {
   admins,
   attendanceSessions,
-  auditEntries,
   employeePublicProfiles,
   employees,
 } = await import("@/db/schema");
@@ -101,8 +100,8 @@ await profiles.saveProfileVisibility(subject.id, admin.id, {
 });
 await profiles.setDirectoryListing(subject.id, admin.id, true);
 await profiles.setProfilePassword(subject.id, admin.id, "probe-password-1");
-const published = await profiles.publishProfile(subject.id, admin.id);
-const directoryLink = await directory.enableDirectory(admin.id);
+const published = await profiles.publishProfile(subject.id);
+const directoryLink = await directory.enableDirectory();
 
 // ---------------------------------------------------------------- roster
 
@@ -141,7 +140,8 @@ const detail = await html(`/dashboard/employees/${subject.id}`);
 expect("employee page answers 200", detail.code === 200);
 expect("employee page gained the section", has(detail, "Public profile"));
 expect("employee page gained the anchor", has(detail, 'href="#public-profile"'));
-expect("section shows the share heading", has(detail, "Share link"));
+expect("section shows the address heading", has(detail, "Public address"));
+expect("section offers the readable address for copying", has(detail, "Share this address"));
 expect("section carries the address", shareFieldValue(detail.text, "/p/") === published.url);
 expect("section carries the readable address", has(detail, "/employee/"));
 expect("visibility form offers the employee code", has(detail, "Employee code"));
@@ -173,7 +173,7 @@ const [listedCount] = await getDb()
   .where(eq(employeePublicProfiles.directoryListing, true));
 expect("at least one listing exists", listedCount !== undefined);
 
-await directory.saveDirectoryDescription(admin.id, "Probe introduction for the directory screen.");
+await directory.saveDirectoryDescription("Probe introduction for the directory screen.");
 const described = await html("/dashboard/directory");
 expect(
   "saved description reaches the form",
@@ -214,7 +214,7 @@ expect("and hands out the readable profile address", countOf(openDirectory.text,
 
 // ---------------------------------------------------------------- unpublish, revoke, close
 
-await profiles.unpublishProfile(subject.id, admin.id);
+await profiles.unpublishProfile(subject.id);
 const unpublished = await html("/dashboard/public-profiles");
 expect("unpublished row leaves the public state", !has(rowOf(unpublished, subject.name), ">Public<"));
 expect("unpublished row reads as a draft", has(rowOf(unpublished, subject.name), ">Draft<"));
@@ -222,48 +222,15 @@ expect("the address is still on file after unpublish", shareFieldValue(rowOf(unp
 const afterUnpublish = await html(new URL(published.url).pathname);
 expect("and the public page is closed", !afterUnpublish.text.includes(esc(subject.name)));
 
-await profiles.revokeProfileLink(subject.id, admin.id);
+await profiles.revokeProfileLink(subject.id);
 const revoked = await html("/dashboard/public-profiles");
 expect("revoked row is marked", has(rowOf(revoked, subject.name), ">Revoked<"));
 expect("revoking removes the address from the roster", shareFieldValue(rowOf(revoked, subject.name), "/p/") === null);
 expect("and says there is no link", has(rowOf(revoked, subject.name), "No link yet"));
 
-await directory.disableDirectory(admin.id);
+await directory.disableDirectory();
 const closed = await html("/dashboard/directory");
 expect("closing the directory is reported", has(closed, ">Closed<"));
-
-// ---------------------------------------------------------------- audit trail
-
-const audit = await getDb()
-  .select({ action: auditEntries.action, summary: auditEntries.summary })
-  .from(auditEntries)
-  .orderBy(desc(auditEntries.createdAt))
-  .limit(60);
-
-const actions = new Set(audit.map((entry) => entry.action));
-for (const action of [
-  "profile.visibility_changed",
-  "profile.password_changed",
-  "profile.published",
-  "profile.unpublished",
-  "profile.link_revoked",
-  "directory.listing_enabled",
-  "directory.enabled",
-  "directory.description_updated",
-  "directory.password_changed",
-  "directory.disabled",
-]) {
-  expect(`audit trail records ${action}`, actions.has(action));
-}
-
-expect(
-  "no audit row carries a password",
-  !auditEntriesHasSecret(audit.map((entry) => entry.summary)),
-);
-
-function auditEntriesHasSecret(summaries: string[]) {
-  return summaries.some((summary) => summary.includes("probe-password-1") || summary.includes("probe-directory-1"));
-}
 
 // ---------------------------------------------------------------- teardown
 

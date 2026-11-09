@@ -3,10 +3,12 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { Users } from "lucide-react";
 import { PublicShell } from "@/components/public/public-shell";
+import { ShareGateForm } from "@/components/public/share-gate-form";
 import { DirectoryBoard } from "@/components/directory/directory-board";
 import { SkeletonRows } from "@/components/ui/states";
 import { type RawParams } from "@/lib/search-params";
 import { getPublicDirectoryOverview } from "@/server/directory";
+import { readableDirectoryGate } from "@/server/share-links";
 
 export const metadata: Metadata = {
   title: "Employee directory — Skyward Vision",
@@ -18,17 +20,23 @@ export const instant = false;
 /**
  * The open front door: everyone the company has chosen to list, with each card opening that
  * person's readable profile. The directory-wide switch still governs it — closing the directory
- * (or putting a password on it) takes this page down while the private token address keeps its
- * own behaviour.
+ * takes this page down — and a directory-wide password now asks for itself here: a visitor meets
+ * the same dialog the private `/directory/<token>` link shows, answered by the same password and
+ * the same unlock cookie, so the main site has a door code rather than a dead end.
  */
 export default async function EmployeeDirectoryPage(props: {
   searchParams: Promise<RawParams>;
 }) {
   await connection();
 
-  const [raw, overview] = await Promise.all([props.searchParams, getPublicDirectoryOverview()]);
+  const [raw, overview, gate] = await Promise.all([
+    props.searchParams,
+    getPublicDirectoryOverview(),
+    readableDirectoryGate(),
+  ]);
 
-  if (!overview.enabled || overview.passwordProtected) {
+  // Switched off, or a password with no live share row left to answer it: nothing to open.
+  if (!overview.enabled || gate.kind === "unavailable") {
     return (
       <PublicShell wide>
         <div className="mx-auto flex max-w-md flex-col items-start gap-3 rounded-[12px] border border-line bg-surface px-5 py-6 shadow-card">
@@ -42,6 +50,18 @@ export default async function EmployeeDirectoryPage(props: {
               : "The portal administrator has not published the employee directory. Ask them for a profile link if you need someone's details."}
           </p>
         </div>
+      </PublicShell>
+    );
+  }
+
+  if (gate.kind === "locked") {
+    return (
+      <PublicShell wide>
+        <ShareGateForm
+          heading="This directory is password protected"
+          hint="Enter the directory password the portal administrator gave you. It opens the whole listing."
+          reference={gate.reference}
+        />
       </PublicShell>
     );
   }
