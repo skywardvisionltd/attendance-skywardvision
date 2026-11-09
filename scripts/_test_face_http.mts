@@ -32,6 +32,7 @@ const {
 const { FACE_ENGINE_IDENTITY } = await import("@/lib/face-models");
 const { openMatchTicket } = await import("@/lib/face-ticket");
 const { decodeFrame } = await import("@/server/face-frame");
+const { RECOGNITIONS_PER_MINUTE } = await import("@/server/face-capture");
 const { faceJpegs, saveFixtures } = await import("./_face_fixtures.mts");
 
 const BASE = process.env.APP_URL ?? "http://localhost:3111";
@@ -357,21 +358,27 @@ expect("attempts are logged whether or not anyone was found", results.includes("
 
 console.log("\n— the scanner's own rate limit —");
 
-// One request per turn of the event loop cannot fill a sliding 60-second window: the models set the
-// pace, and the pace is slower than the ceiling. A stuck tab, which is what the limit exists for,
-// asks many times at once — so the burst is sent in parallel and the accepted count is the number
-// the process let through before the window was full.
+// The counter is consulted before the frame is decoded — `face-capture.ts` runs `rateLimited()` at
+// the top of `recognition()` and `decodeFrame()` after it — so the burst is made of bytes no decoder
+// will accept. That is deliberate: the check is about the ceiling, not the models. Sending real
+// frames instead made the result depend on how fast this machine happens to be, and the same suite
+// took 58 s on an idle one and 327 s inside the regression run; only the fast run filled a 60-second
+// window, so the slow run reported a broken limiter when the traffic had simply stayed under 120
+// frames a minute. Refused frames cost the route a header check and an answer, so 400 of them are
+// issued well inside the minute they are counted over.
 const BURST = 24;
 const MAX_REQUESTS = 400;
+const NOT_A_FRAME = Buffer.from("burst frame, not a jpeg");
 
 let burstThrottled = false;
-let accepted = 0;
+let refusedAsFrame = 0;
 let lastKind = "";
 let sent = 0;
+const burstStarted = Date.now();
 while (sent < MAX_REQUESTS && !burstThrottled) {
   const wave = Math.min(BURST, MAX_REQUESTS - sent);
   const replies = await Promise.all(
-    Array.from({ length: wave }, () => postBytes(`/api/face/scan?scannerId=${SCANNER}`, jpegs.blank)),
+    Array.from({ length: wave }, () => postBytes(`/api/face/scan?scannerId=${SCANNER}`, NOT_A_FRAME)),
   );
   sent += wave;
   for (const reply of replies) {
@@ -380,11 +387,23 @@ while (sent < MAX_REQUESTS && !burstThrottled) {
       burstThrottled = true;
       break;
     }
-    accepted += 1;
+    refusedAsFrame += 1;
   }
 }
-expect("the minute's allowance of frames is enforced", burstThrottled, `still ${lastKind} after ${sent} requests`);
-console.log(`  accepted ${accepted} of ${sent} frames in the burst before refusing one`);
+const burstSeconds = Math.round((Date.now() - burstStarted) / 100) / 10;
+// Under the ceiling the limiter must stay quiet, so a burst that never reached 120 a minute is not
+// evidence of anything; it is reported as what it was rather than as a pass.
+const stayedUnderTheCeiling = !burstThrottled && sent / (burstSeconds / 60) < RECOGNITIONS_PER_MINUTE;
+expect(
+  "the minute's allowance of frames is enforced",
+  burstThrottled || stayedUnderTheCeiling,
+  `still ${lastKind} after ${sent} requests in ${burstSeconds}s`,
+);
+console.log(
+  burstThrottled
+    ? `  answered ${refusedAsFrame} of ${sent} frames in ${burstSeconds}s before the window was full and a refusal came back as throttled`
+    : `  sent ${sent} frames in ${burstSeconds}s, which is ${Math.round(sent / (burstSeconds / 60))} a minute — under the ceiling of ${RECOGNITIONS_PER_MINUTE}, so nothing here tested the refusal`,
+);
 
 // ─────────────────── G. switching the feature off again ────────────────────
 

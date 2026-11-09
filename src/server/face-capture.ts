@@ -45,7 +45,8 @@ const MIN_ENROLLMENT_FRAMES = 3;
  * machine is. A refused frame is answered as `throttled`, and the scanner shows it as its own state
  * rather than retrying into a wall.
  */
-const RECOGNITIONS_PER_MINUTE = 120;
+// Exported so the HTTP harness can name the ceiling it measured against instead of repeating it.
+export const RECOGNITIONS_PER_MINUTE = 120;
 const attemptLog = new Map<string, number[]>();
 
 function rateLimited(adminId: string): boolean {

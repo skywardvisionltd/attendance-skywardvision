@@ -198,7 +198,9 @@ matching; enrollment over HTTP derives its template from the pixels it was sent,
 model that made it, and refuses one frame, no frames, thirteen frames, a two-person frame, an unknown
 employee, missing consent, and bytes that are not an image; a scan of an enrolled person matches and
 returns a ticket that opens back to that person **without writing an attendance row**; a different
-person does not match; and the per-instance rate limit refuses a burst of concurrent frames.
+person does not match; and the per-session frame ceiling refuses a burst — 106 frames answered and
+then `throttled`, in 5.6 s, made of frames that are deliberately not decodable because the counter is
+consulted before decoding and the check is about the counter.
 
 What none of them can prove is recognition quality on this company's faces. The frames are synthetic
 portraits rendered for the harness, not photographs from the scanner device, and no employee has been

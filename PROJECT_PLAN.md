@@ -386,9 +386,24 @@ anonymous and forged-cookie refusal on all four with no registration left behind
 `ready`, a template derived from the pixels rather than from the caller's claim, the enrollment
 refusals (one frame, thirteen frames, blank frames, two people, unknown employee, no consent, bytes
 that are not an image), a match whose ticket opens back to the right person while `count(*)` on
-`attendance_sessions` for that employee stays at zero, a second person not matched, and a 24-wide
-burst the rate limit refused after 100 accepted frames. `node scripts/_qa_regression.mts`: **16 suites
-run, 16 passed**, against the live branch on the fresh build.
+`attendance_sessions` for that employee stays at zero, a second person not matched, and a burst the
+rate limit refuses after 106 accepted frames. `node scripts/_qa_regression.mts` on that build: **16
+suites run, 16 passed**.
+
+**The regression run is not the same measurement as the suite, and two lessons came out of it.**
+First, the frame-ceiling check failed inside the full run (`still no_face after 400 requests`) while
+passing on its own, and neither result was about the portal: the burst was made of blank frames, every
+one of which ran both models, and the box was serving twelve other suites — 327 s instead of 58 s, so
+the traffic never exceeded 120 frames in a minute and the limiter was right not to fire. The check now
+sends frames that are not decodable at all, which is honest because `rateLimited()` is consulted
+*before* `decodeFrame()` in `face-capture.ts`, so this is the counter being tested rather than the
+models: in the next full run it answered 113 of 120 and then throttled in 5.9 s, and that run came
+back **16 suites, 16 passed** (`.qa/binding_regression2.log`; the failing one is
+`.qa/binding_regression.log`). Second, `_qa_public_pages` and `_qa_phase4_docs`
+failed in that same run and passed when re-run on their own — the aborted first attempt at
+`_qa_owner_pass` and the long shared-rows run had moved the published profile underneath them. Both
+are recorded here because the alternative — quoting only the green standalone numbers — would make the
+harness look more reliable than it is.
 
 **What is not proven, and is not claimed.** No real camera and no real employee: the frames are
 rendered portraits, so nothing here measures accuracy, false-accept or false-reject rates, and the
