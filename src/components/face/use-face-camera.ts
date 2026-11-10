@@ -82,6 +82,22 @@ export function useFaceCamera() {
   const streamRef = useRef<MediaStream | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
+  /**
+   * The preview is handed to React as a ref callback, not a ref object, because a wizard can move it
+   * between steps. A step that stops rendering the preview unmounts that element and the stream keeps
+   * running; the element mounted when the administrator comes back has nothing attached to it, so
+   * every frame grab returns null and the page reports a camera that is on but has "not produced a
+   * frame yet". Attaching on mount means any element that reaches the DOM inherits the live stream.
+   */
+  const attachVideo = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    if (!node) return;
+    const stream = streamRef.current;
+    if (!stream || node.srcObject === stream) return;
+    node.srcObject = stream;
+    void node.play().catch(() => undefined);
+  }, []);
+
   const stop = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
@@ -140,8 +156,12 @@ export function useFaceCamera() {
    * server: it decodes exactly what `canvas.toBlob` produced here.
    */
   const grabFrame = useCallback(async (size: number): Promise<GrabbedFrame | null> => {
-    const video = videoRef.current;
-    if (!video || video.readyState < 2 || video.videoWidth === 0) return null;
+    // A stream that has just started, or a preview that has just been mounted, has not painted yet.
+    // Asking it for pixels in that instant is the difference between a capture and a page that says
+    // the camera "has not produced a frame yet" while its recording light is on — so wait a beat for
+    // the first one, then say so honestly if there is genuinely still nothing.
+    const video = await firstPaintedFrame(videoRef.current);
+    if (!video) return null;
 
     const scale = Math.min(1, size / Math.max(video.videoWidth, video.videoHeight));
     const width = Math.max(1, Math.round(video.videoWidth * scale));
@@ -168,7 +188,25 @@ export function useFaceCamera() {
     return jpeg ? { pixels, jpeg } : null;
   }, []);
 
-  return { status, videoRef, start, stop, stopScanning, grabFrame };
+  return { status, attachVideo, start, stop, stopScanning, grabFrame };
+}
+
+/** The same element, once it has actually decoded a frame; null if it never does. */
+async function firstPaintedFrame(video: HTMLVideoElement | null): Promise<HTMLVideoElement | null> {
+  if (!video) return null;
+
+  const painted = (node: HTMLVideoElement) => node.readyState >= 2 && node.videoWidth > 0;
+  if (painted(video)) return video;
+
+  // A frame and a half at any webcam rate: a stream that has not painted in this window is not going
+  // to paint for this click, and the caller should report that rather than hang.
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    if (painted(video)) return video;
+  }
+
+  return null;
 }
 
 function classify(error: unknown): CameraStatus {

@@ -422,6 +422,47 @@ click-through and the owner pass, each on its own, all green — and no browser 
 dialog.
 The provenance table in `docs/face-recognition.md` §3 is still the owner's to complete.
 
+### Face recognition module — the capture path fixed, and a suite that drives a camera · done
+
+The owner's report was specific: the lens turned on at step 2, and step 3 said *"The camera has not
+produced a frame yet. Wait a moment and try again."* on a machine whose recording light was lit.
+
+**The cause was a DOM lifetime, not a camera.** The enrollment wizard rendered its `<video>` preview
+inside the step-2 branch only. Pressing Continue unmounted it; the `MediaStream` kept running — hence
+the light, and hence the honest confusion — but `grabFrame()` reads pixels from whichever element the
+hook holds, and by step 3 it held `null`. Every capture after that was a request to a detached node.
+
+**The fix, in `src/components/face/`:**
+- `use-face-camera.ts` exposes a **callback ref** (`attachVideo`) instead of a plain ref object, so a
+  newly mounted element is handed the stream that is already running, and `grabFrame()` now waits for
+  the element to actually paint (`readyState ≥ 2` with a non-zero `videoWidth`, polled for 1.5 s)
+  instead of assuming a started stream already has frames.
+- `face-enrollment.tsx` lifts the preview out of the step branches: one `<CameraStage>` mounted for
+  steps 2–4, so the element step 3 reads is the element step 2 started.
+- Per the owner's request, step 2 now takes the **main frame** and step 3 captures the **remaining
+  samples** — the burst fills only what is missing (`TARGET_SAMPLES − samples.length`) rather than
+  re-shooting six, and the review labels the first frame "main frame". The camera closes when the
+  wizard leaves step 4, so no light stays on during the consent screen.
+- A second, older defect was in the same path: `canAdvance` gated step 4 on `consent`, a checkbox that
+  is only rendered at step 5, so Review could never be left. The gate now reads the sample count.
+
+**What was actually run.** `npm run typecheck` 0 errors, `npm run lint` silent, `npm run build` exit 0.
+Because the dev server was serving a stale bundle into the wizard — it re-measured the old "Framing and
+lighting" caption back at me — the verification ran against `next start` on port 3119 from that build.
+The new `scripts/_qa_face_camera.mts` is the project's first suite to open a lens: headless Chrome with
+Chromium's fake video device fed a three-frame `.y4m` rendered from `.qa/face-fixtures/`, an admin
+session minted locally, and the wizard clicked from employee to consent. **31 checks, 0 failures.** It
+tagged the preview element at step 2 and re-read that same element at steps 3 and 4; six frames went to
+the real YuNet session over `/api/face/detect` and came back measured; the no-frame sentence never
+appeared; **0 enrollment posts**, and the subject's registration count was 0 before and 0 after
+(`.qa/camera_pass.log`).
+
+**What is not proven.** A fake video file is not a camera: it cannot show backlight, motion blur, an
+autofocus hunting, or a person who blinks, so the hardware rows of `docs/face-recognition.md` §6 are
+still unmeasured and §4 — uncalibrated thresholds, no liveness — is still true. And the suite stops at
+consent on purpose, so still no browser flow has written a registration or opened the disable/delete
+face dialogs.
+
 ### Phase 5 — not planned
 
 Object storage for photographs, deployment performed rather than prepared, log retention. Nothing

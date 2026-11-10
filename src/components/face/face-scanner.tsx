@@ -60,7 +60,7 @@ export function FaceScanner(props: FaceScannerProps) {
   const [scan, setScan] = useState<RecognitionState | null>(null);
   const [outcome, setOutcome] = useState<FaceApprovalState | null>(null);
 
-  const { status: camera, videoRef, start, stopScanning, grabFrame } = useFaceCamera();
+  const { status: camera, attachVideo, start, stopScanning, grabFrame } = useFaceCamera();
   const [pending, startTransition] = useTransition();
 
   const frameTimer = useRef<number | null>(null);
@@ -173,7 +173,7 @@ export function FaceScanner(props: FaceScannerProps) {
 
       <div className="relative overflow-hidden rounded-[12px] border border-line bg-navy shadow-card">
         <video
-          ref={videoRef}
+          ref={attachVideo}
           playsInline
           muted
           className={`block aspect-[3/4] w-full -scale-x-100 bg-navy object-cover sm:aspect-[4/3] ${

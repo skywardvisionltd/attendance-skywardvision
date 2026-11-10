@@ -16,6 +16,17 @@ suites were then re-run against that same build, one at a time: `_qa_viewports` 
 `_qa_security_probes` re-ran on the same build — 198 assertions, 1 skip, 0 problems
 (`.qa/runtime_probes.log`). Nothing was published to any public origin.
 
+**10 November 2026, the enrollment camera.** `_qa_face_camera` — the fifth browser suite, and the first
+that drives a camera — was added the same morning it found its bug, and 31 checks passed against a
+production build served on `:3119` (`npx next start -p 3119`, `Ready in 840ms`, engine `ready` after one
+`checking` reply): `.qa/camera_pass.log`. Nothing else was re-run that morning, so the paragraph above
+remains the last full pass of everything else. Two things that paragraph already warns about were paid
+for again: the first green-looking run of the new suite was against `npm run dev` on `:3111`, which served
+a step caption written days earlier, so a rewritten string proved the bundle was stale; and the second
+run answered that stale shell with `This screen could not load` in the page. The suite now retries a page
+that reports it could not build, and the only trustworthy answer for a browser suite is a server started
+after the build being judged.
+
 **Previous full pass: 9 November 2026**, with the face module and the `removeFaceRegistration()` move into
 `src/server/deletion.ts` in it, against a production build served on `:3212` (`npx next start -p 3212`,
 `Ready in 544ms`): the fourteen non-browser suites ran in order in one process and all fourteen passed
@@ -58,7 +69,7 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`deployment.md`]
 | All 14 non-browser suites in order | `APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
 | One suite | `APP_URL=http://localhost:3210 NODE_OPTIONS="--conditions=react-server" node ./node_modules/tsx/dist/cli.mjs scripts/<name>.mts` |
 | A subset | `QA_SUITES=_test_qr,_qa_db_integrity APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
-| The four browser suites | the same command, one at a time — they each open a Chrome debug port |
+| The five browser suites | the same command, one at a time — they each open a Chrome debug port |
 
 Two rules that exist because breaking them produced false failures, not real ones:
 
@@ -105,6 +116,14 @@ Two rules that exist because breaking them produced false failures, not real one
 | `_qa_accessibility` | WCAG 2.2 AA measured in the rendered page: names, contrast against composited backgrounds, focus order and rings, target sizes, heading structure | PASS 9 Nov, again later the same day against the server-side inference build — 22 screens × 2 widths, 0 findings (`.qa/runtime_a11y.log`). The three face screens are still among the 22. The worst text contrast on any of them is 4.63:1, on the registration flow's step caption, above the floor the suite enforces; the scanner itself measures 5.08:1 with its engine notice, status panels and tabs rendered — which is the same page the engine now answers from the server rather than from a browser seam |
 | `_qa_click_through` | the profile panel driven by real DOM events: typed text, ticked boxes, confirm sheet, publish/revoke badge — each write checked in the page and in the server's own read. It checked the audit trail as well until that table was dropped | PASS 9 Nov, again later the same day against the server-side inference build — 17 checks, 0 failures (`.qa/runtime_click.log`). The same flow it covered before — attendance tick, publish, revoke, the old address refused — driven against the build whose `/api/face/*` routes now answer from a loaded engine, and it still ends with the profile published again at a new address, which the suite reports rather than hides. Two attempts in the earlier pass died in the script's own setup or mid-navigation with `UND_ERR_CONNECT_TIMEOUT` reaching Neon (`.qa/face_click_timeout.log`); that was the branch being unreachable from the harness process, not a failure of the portal |
 | `_qa_owner_pass` | the destructive controls driven in a real browser and then cancelled: every delete dialog read for what it promises and its password (and typed-name) gate, the settings reset card, the reports charts opened by hover and by Tab, the profile gate typed through, and the 404 — with the row counts of the reports window re-read afterwards to prove nothing went | PASS 9 Nov, again later the same day against the server-side inference build — 48 checks, 0 failures (`.qa/runtime_owner2.log`). It covers no face control, and cannot yet: the disable and delete dialogs only exist on a `registered` row, and nothing has been enrolled from a real camera. The password gate in front of the face delete is therefore untested in a browser. The first attempt at this pass wrote a log that could not be believed — the same `.qa/runtime_owner.log` was open in two processes at once, so its `ok` lines and its failure list disagreed, and one run died on an unsettled top-level await mid-navigation. Re-run alone into its own file, it is green. That is the harness rule about one browser suite at a time, cost by an interleaved log rather than by a shared Chrome port |
+| `_qa_face_camera` | the enrollment wizard walked in a browser with a camera attached to it: the step-2 preview really paints, the main-frame control posts a real frame to `/api/face/detect` and is answered by the ONNX detector, step 3's burst fills all six samples, **the same `<video>` element is on screen at step 3 as was tagged at step 2**, nothing on any step says the camera has not produced a frame, the review names the first sample the main frame, the consent step is reachable without ticking anything, the camera is closed before it, and no `/api/face/enroll` is ever posted — with the employee's registration count read before and after | PASS 10 Nov, 31 checks, 0 failures, against `:3119` (`npx next start -p 3119`, engine `ready`): `.qa/camera_pass.log`. Chrome is handed a y4m rendered from the three synthetic portraits of one person, so the detector sees a face — `getUserMedia` is real, the pixels are not from a webcam. The run registers nothing: it stops at consent, never ticks the box, and counts the row it did not write |
+
+The first run of this suite is the reason it exists. The wizard rendered its preview only inside the
+step-2 branch, so pressing Continue unmounted the element `grabFrame()` reads its pixels from: the
+stream stayed open, the recording light stayed on, and every capture from step 3 onward answered "The
+camera has not produced a frame yet". No other harness could see it — the routes were green, the
+pipeline was green, the pages rendered — because the defect was the lifetime of one DOM node across two
+client-side steps.
 
 ## 5. Security probes
 
@@ -146,6 +165,7 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
 | the face module's data path: `faces.ts`, `face-templates.ts`, `face-match.ts`, `face-secret.ts`, `face-ticket.ts`, `queries/faces.ts` | `_test_face_flow` — it is the only suite that reads those tables, and `_qa_db_integrity` asks nothing about them |
 | a face screen's markup | `_qa_viewports` and `_qa_accessibility`, both of which now include the three face routes |
 | the inference path: `face-runtime.ts`, `face-pipeline.ts`, `face-frame.ts`, `face-capture.ts`, `src/app/api/face/**` | `_test_face_pipeline` (the models themselves, in process) and `_test_face_http` (the same code behind the routes, over HTTP, against a running build). Neither opens a camera: `getUserMedia`, the preview and the approval click belong to the browser suites, and none of them enrolls |
+| the capture path: `use-face-camera.ts`, `face-enrollment.tsx`, `face-scanner.tsx` | `_qa_face_camera` — the only suite that attaches a camera at all. A preview element that a step stops rendering is invisible to every other harness, and it is the failure this suite was written on |
 | a migration | read the SQL, `npm run db:backup`, then `_qa_db_integrity` against the branch |
 
 ## 8. What no suite covers, stated plainly
@@ -171,9 +191,11 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
   so cookie attributes are read from `src/lib/session.ts` rather than observed on a response.
 - **More than one process.** The login throttle and the in-memory caches are per-instance; behaviour
   across replicas is designed for, not demonstrated.
-- **A real camera.** The scan path is exercised by submitting a credential through the same flow the
-  page uses; `getUserMedia`, `BarcodeDetector` and the face scanner's own frame grab need a phone and
-  a person. What the harness does instead is hand the routes JPEGs rendered from source portraits.
+- **A real camera.** `_qa_face_camera` does make `getUserMedia` answer, but the device it answers from
+  is Chromium's fake video file, not a lens: no window, no room light, no real person moving. So the
+  frame path is proven end to end while the things a lens actually does to a face — backlight, motion
+  blur, an autofocus that hunts, a 4:3 sensor cropped by a 16:9 constraint — remain unmeasured, and
+  `BarcodeDetector` on the QR card still needs a phone and a printed card to prove itself.
 - **A restore drill.** `npm run db:backup` has produced a file and the counts it printed match the
   branch; restoring that file into a fresh branch has not been performed.
 - **A printed card.** The PDF's bytes, text and geometry are asserted; the card has not been printed.
@@ -187,9 +209,11 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
   swept against this company's cameras, lighting or faces. The accuracy, false-accept and false-reject
   numbers an office needs are still absent, and so is the packet capture that would show what a frame
   does on the way to the server.
-- **A face dialog.** `_qa_owner_pass` opens no face control, and none of the browser suites enrolls:
-  the disable and delete confirmations only render on a `registered` row, which no harness produces
-  from a page. So `removeFaceRegistration()`'s password gate has never been clicked, only called — by
+- **A face dialog.** `_qa_owner_pass` opens no face control, and no browser suite writes a face row:
+  `_qa_face_camera` now walks the wizard through to the consent step with a camera attached and six
+  real `POST /api/face/detect` round-trips behind it, then stops short of the enroll button on purpose,
+  so the disable and delete confirmations still render only on a `registered` row that no page has ever
+  produced. So `removeFaceRegistration()`'s password gate has never been clicked, only called — by
   `_test_face_flow`, one layer below the action that checks the password. The scanner's own dialog is
   closer than it was — `_test_face_http` now produces a real match and a real ticket — but the click
   that turns it into attendance is still opened only by the server function in `_test_face_flow`.

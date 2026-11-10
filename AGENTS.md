@@ -27,7 +27,7 @@ phase status before starting work.
 | Create the share-link sealing key | `npm run share:key` |
 | Create the face-template sealing key | `npm run face:key` |
 | QA suites against the real branch | `NODE_OPTIONS="--conditions=react-server" npx tsx scripts/_test_<flow>.mts` · `... scripts/_qa_<area>.mts` |
-| Browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`, `_qa_owner_pass`) | run **one at a time** — each opens its own Chrome debug port and refuses to start if it already answers; two of them in one browser measure each other's pages |
+| Browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`, `_qa_owner_pass`, `_qa_face_camera`) | run **one at a time** — each opens its own Chrome debug port and refuses to start if it already answers; two of them in one browser measure each other's pages. `_qa_face_camera` additionally needs a server started from a fresh `npm run build`: against `next dev` it re-measures a stale bundle |
 | All fourteen non-browser suites | `node scripts/_qa_regression.mts` — **one run at a time**: the suites share the live rows, so two overlapping runs report failures neither caused |
 
 Never redirect the dev server's output to a file inside the project tree (`npm run dev > .qa/dev.log`).

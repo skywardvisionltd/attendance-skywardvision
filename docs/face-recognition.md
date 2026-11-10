@@ -3,7 +3,8 @@
 **Status: built, wired, and running real inference on this machine.** Both models are in place at
 `public/models/`, `onnxruntime-node` loads them in the portal's own server process, and detection,
 alignment, embedding and matching all execute against those weights — verified by the HTTP and
-pipeline suites below. What is still missing is measurement: no camera in this office has been used,
+pipeline suites below, and the capture path itself by a browser suite that drives a fake lens through
+the wizard (§6.1). What is still missing is measurement: no camera in this office has been used,
 no employee has been enrolled, and the thresholds have never been calibrated (§4). Treat the module as
 functional and unmeasured, which is a different thing from broken.
 
@@ -38,6 +39,18 @@ Two rules hold the design apart from a demo:
 - **Nothing biometric crosses to the client.** An embedding is produced on the server, compared on
   the server, and discarded. The browser receives a name, a photo URL that was already on the roster,
   a similarity figure and an opaque ticket. `/api/employees/search` returns roster fields only.
+
+A third rule is not a design principle; it is the shape of a bug that already happened.
+
+- **The element `grabFrame()` reads is alive for as long as the stream is.** The preview `<video>` is
+  the only source of pixels, and the `MediaStream` does not care which element is showing it: unmount
+  the element and the light stays on, the picture stays gone, and every capture asks a detached node
+  for a frame it will never have. So the wizard renders the preview once for the steps that need it
+  rather than inside each step's branch, `useFaceCamera` exposes a callback ref that hands a running
+  stream to a freshly mounted element, and `grabFrame()` waits for the element to actually paint
+  (`readyState ≥ 2` and a non-zero `videoWidth`) instead of assuming that a started stream has frames
+  yet. The 10 November failure — camera on, step 3 reporting "The camera has not produced a frame yet"
+  — was the first half of this rule being broken; `_qa_face_camera` is what keeps it broken-proof.
 
 ## 2. Where the inference runs, and why that matters
 
@@ -165,7 +178,8 @@ the person, their attendance history and any face-sourced day they already earne
 
 ## 6. Test matrix
 
-Three suites, all inside `node scripts/_qa_regression.mts`, all against the live Neon branch.
+Three suites, all inside `node scripts/_qa_regression.mts`, all against the live Neon branch — plus
+one browser suite, `_qa_face_camera`, that runs a camera (§6.1).
 
 `scripts/_test_face_flow.mts` is the data-level suite. It needs no model and runs no inference, and
 covers: sealing round-trip, ciphertext-does-not-contain-plaintext, single-byte tamper, wrong-key
@@ -202,17 +216,41 @@ person does not match; and the per-session frame ceiling refuses a burst — 106
 then `throttled`, in 5.6 s, made of frames that are deliberately not decodable because the counter is
 consulted before decoding and the check is about the counter.
 
+### 6.1 The camera suite
+
+`scripts/_qa_face_camera.mts` is the one suite that opens a lens. It is a browser suite, so it runs
+**one at a time** alongside `_qa_viewports`, `_qa_accessibility`, `_qa_click_through` and
+`_qa_owner_pass`, and it needs the same fresh build those need — against `next dev` it will re-measure
+a stale bundle and report the old step captions back at you.
+
+It launches headless Chrome with Chromium's fake video device pointed at a three-frame `.y4m` file it
+renders itself from `.qa/face-fixtures/`, mints an admin session, opens the registration wizard for a
+real employee, and clicks it forward: start the camera, take the **main frame** at step 2, Continue,
+capture the remaining **samples** at step 3, review, consent. It marks the preview element at step 2 and
+re-reads that same element at step 3 and at review, so a preview that silently swapped places would fail
+the run rather than pass it. It asserts the sentence "The camera has not produced a frame yet" never
+appears, that six frames reached `/api/face/detect` and came back from the real YuNet session, that no
+enrollment was ever POSTed, and that the employee's registration count is the same number before and
+after. Last run: 31 checks, 0 failures, 6 detect round-trips, 0 enroll posts (`.qa/camera_pass.log`).
+
+What the fake device cannot do is be a camera. It supplies fixed frames at a fixed size, so the suite
+proves the frame path — `getUserMedia` answers, the stream reaches the element the wizard reads, the
+pixels get encoded and measured — and says nothing about a lens, a window, or a person who blinks.
+
+### 6.2 What the suites still cannot prove
+
 What none of them can prove is recognition quality on this company's faces. The frames are synthetic
 portraits rendered for the harness, not photographs from the scanner device, and no employee has been
-enrolled. Two of the four browser suites cover these screens as screens — `_qa_viewports` measures the
+enrolled. Three of the five browser suites cover these screens as screens — `_qa_viewports` measures the
 scanner, the Faces list and the registration flow at all eight widths, `_qa_accessibility` audits the
 same three at two, and `_qa_security_probes` lists all three among its `ADMIN_READS`, searching the
-rendered body for anything that could only have come from a query. None of them drives a face dialog,
-and that gap is structural rather than a forgotten step: the disable and delete confirmations only
-appear on a `registered` row, and no browser suite enrolls — the camera and the models are exercised
-over HTTP instead. So the password gate in front of the face delete, and the wording of its
-confirmation, are unverified in a browser, while `_test_face_flow` verifies the deletion it protects at
-the data level.
+rendered body for anything that could only have come from a query. `_qa_face_camera` goes further and
+drives the wizard's own controls, but it stops at the consent step on purpose: the employee it uses has
+no registration, and a run that wrote one would leave the branch changed and the next run without a
+subject. So none of them reaches a face dialog, and the gap is structural rather than a forgotten step:
+the disable and delete confirmations only appear on a `registered` row, and no browser suite enrolls. So
+the password gate in front of the face delete, and the wording of its confirmation, are unverified in a
+browser, while `_test_face_flow` verifies the deletion it protects at the data level.
 
 The remaining rows of the matrix need hardware:
 

@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/field";
 import { LoadingState } from "@/components/ui/states";
 import { EngineNotice } from "@/components/face/engine-notice";
 import { countFaces, enrollFrames, useFaceStatus } from "@/components/face/face-engine";
-import { CAMERA_COPY, useFaceCamera } from "@/components/face/use-face-camera";
+import { CAMERA_COPY, useFaceCamera, type CameraStatus } from "@/components/face/use-face-camera";
 import type { EnrollmentOutcome } from "@/lib/face-types";
 
 const TARGET_SAMPLES = 6;
@@ -53,7 +53,7 @@ type Hit = {
 
 const STEPS = [
   { label: "Employee", hint: "Who is being registered" },
-  { label: "Camera", hint: "Framing and lighting" },
+  { label: "Camera", hint: "Framing, light, main frame" },
   { label: "Capture", hint: `Up to ${TARGET_SAMPLES} samples` },
   { label: "Review", hint: "What would be stored" },
   { label: "Save", hint: "Consent, then write" },
@@ -70,7 +70,8 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
   const [saving, setSaving] = useState<EnrollmentOutcome | null>(null);
   const [pending, startTransition] = useTransition();
 
-  const { status: camera, videoRef, start, stopScanning, grabFrame } = useFaceCamera();
+  const { status: camera, attachVideo, start, stopScanning, grabFrame } = useFaceCamera();
+  const [capturing, setCapturing] = useState(false);
   const capturingRef = useRef(false);
   const savingRef = useRef(false);
 
@@ -100,18 +101,19 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
   }, []);
 
   /**
-   * One frame, checked before it is kept.
+   * One frame, checked before it is kept, and reported back so a caller can tell a capture from a
+   * refusal without reading the error text.
    *
    * The face count is the server's answer — the same detector that will later decide who is at work
    * — and the lighting figures are measured here, because they describe the picture the
    * administrator is looking at rather than the geometry of a face. The frame itself is held only as
    * a thumbnail and a JPEG until Save; nothing is stored until the consent box has been ticked.
    */
-  const captureOne = useCallback(async () => {
+  const captureOne = useCallback(async (): Promise<boolean> => {
     const frame = await grabFrame(CAPTURE_WIDTH);
     if (!frame) {
       setCaptureError("The camera has not produced a frame yet. Wait a moment and try again.");
-      return;
+      return false;
     }
 
     let faces: number;
@@ -123,16 +125,16 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
           ? error.message
           : "The portal could not check this frame. Nothing was captured.",
       );
-      return;
+      return false;
     }
 
     if (faces === 0) {
       setCaptureError("No face was found in this frame. Sit facing the camera, in even light.");
-      return;
+      return false;
     }
     if (faces > 1) {
       setCaptureError("More than one face was in frame. Only the employee being registered should be there.");
-      return;
+      return false;
     }
 
     const quality = analyse(frame.pixels);
@@ -142,37 +144,42 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
           ? "This frame is too dark to store as a template. Add light and try again."
           : "This frame is over-lit or back-lit. Try again with the light in front of the face.",
       );
-      return;
+      return false;
     }
     if (quality.contrast < 20) {
       setCaptureError("This frame has almost no contrast — check the lens is clean and uncovered.");
-      return;
+      return false;
     }
 
     setCaptureError(null);
     setSamples((current) =>
       current.length >= TARGET_SAMPLES ? current : [...current, { ...frame, quality }],
     );
+    return true;
   }, [analyse, grabFrame]);
 
   /**
-   * A bounded burst: one pass per slot, spaced so the employee can blink and shift slightly. The
-   * list itself decides whether a frame still fits, so a burst can never overrun the target.
+   * Fills the slots that are still empty, one pass each, spaced so the employee can blink and shift
+   * slightly. The list itself decides whether a frame still fits, so a burst can never overrun the
+   * target — and a step that already holds the main frame asks only for what is missing.
    */
   const captureBurst = useCallback(async () => {
     if (!engineReady || camera !== "live" || capturingRef.current) return;
     capturingRef.current = true;
+    setCapturing(true);
     setCaptureError(null);
 
+    const remaining = Math.max(0, TARGET_SAMPLES - samples.length);
     try {
-      for (let index = 0; index < TARGET_SAMPLES; index += 1) {
+      for (let index = 0; index < remaining; index += 1) {
         await captureOne();
         await new Promise((resolve) => window.setTimeout(resolve, 900));
       }
     } finally {
       capturingRef.current = false;
+      setCapturing(false);
     }
-  }, [camera, captureOne, engineReady]);
+  }, [camera, captureOne, engineReady, samples.length]);
 
   /**
    * Sends the captured frames and lets the server build the template. What comes back is a count and
@@ -206,8 +213,33 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
     });
   };
 
+  /**
+   * Step 2 now asks for more than a live preview: it wants the main frame, the first usable picture
+   * of this person, because the samples taken after it are only worth having once the framing and
+   * the light have been proved on screen. Review only needs something to review — the consent box
+   * lives on the next step, so gating this one on a tick that cannot yet be made would strand the
+   * wizard. The camera is closed on the way to consent: a recording light has no business staying on
+   * while somebody ticks a box.
+   */
   const canAdvance =
-    step === 1 ? Boolean(employee) : step === 2 ? camera === "live" : step === 3 ? samples.length >= MIN_SAMPLES : step === 4 ? consent : false;
+    step === 1
+      ? Boolean(employee)
+      : step === 2
+        ? camera === "live" && samples.length >= 1
+        : step === 3 || step === 4
+          ? samples.length >= MIN_SAMPLES
+          : false;
+
+  const advance = () => {
+    if (step === 4) stopScanning();
+    setCaptureError(null);
+    setStep((value) => Math.min(5, value + 1));
+  };
+
+  const goBack = () => {
+    setCaptureError(null);
+    setStep((value) => Math.max(1, value - 1));
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -250,73 +282,85 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
         />
       ) : null}
 
+      {employee && step >= 2 ? <SelectedEmployee employee={employee} /> : null}
+
+      {/*
+        The preview belongs to the flow, not to a step: mounted outside the step branches, it stays the
+        same element from framing through review, so advancing cannot unmount the video the frames are
+        read out of. It is removed once the samples are in and the camera is closed with it.
+      */}
+      {employee && step >= 2 && step <= 4 ? (
+        <CameraStage
+          attachVideo={attachVideo}
+          camera={camera}
+          onStop={stopScanning}
+          onStart={() => void start()}
+        />
+      ) : null}
+
       {step === 2 && employee ? (
         <div className="flex flex-col gap-4">
-          <SelectedEmployee employee={employee} />
-
-          <div className="relative overflow-hidden rounded-[12px] border border-line bg-navy shadow-card">
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              className={`block aspect-[4/3] w-full -scale-x-100 bg-navy object-contain ${
-                camera === "live" ? "" : "opacity-0"
-              }`}
-            />
-            {camera !== "live" ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
-                {camera === "starting" ? (
-                  <Camera className="size-9 animate-pulse text-cyan" aria-hidden />
-                ) : (
-                  <CameraOff className="size-9 text-surface/60" aria-hidden />
-                )}
-                <p className="text-sm font-semibold text-surface">{CAMERA_COPY[camera].title}</p>
-                <p className="max-w-sm text-xs leading-relaxed text-surface/70">
-                  {CAMERA_COPY[camera].body}
-                </p>
-              </div>
-            ) : (
-              <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <span className="block size-[min(52vw,13rem)] rounded-full border-[3px] border-surface/80 shadow-[0_0_0_9999px_rgba(16,23,39,0.45)]" />
-              </div>
-            )}
-          </div>
-
           <div className="flex flex-wrap items-center gap-2">
-            {camera === "live" ? (
-              <Button onClick={stopScanning} variant="secondary">
-                <CameraOff className="size-4" aria-hidden />
-                Stop camera
-              </Button>
-            ) : (
-              <Button disabled={camera === "starting"} onClick={() => void start()}>
-                <Camera className="size-4" aria-hidden />
-                Start camera
-              </Button>
-            )}
+            <Button
+              disabled={!engineReady || camera !== "live" || capturing || samples.length >= 1}
+              onClick={() => void captureOne()}
+            >
+              <Camera className="size-4" aria-hidden />
+              {samples.length >= 1 ? "Main frame taken" : "Take the main frame"}
+            </Button>
             <p className="text-xs leading-relaxed text-ink-soft">
-              Shoulders and both eyebrows inside the circle, the face roughly 30–60 cm from the lens,
-              light in front of the person rather than behind them.
+              {samples.length >= 1
+                ? "That first picture is the one you are looking at below, and sample 1 of the registration. Continue to take the rest."
+                : "The first usable frame is the main picture of this registration: one face, in good light, inside the circle."}
             </p>
           </div>
 
+          {samples.length >= 1 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button onClick={() => setSamples([])} size="sm" variant="ghost">
+                Discard the main frame
+              </Button>
+              <p className="text-xs text-ink-soft">
+                Wrong person, or the light changed? Discard it and take the frame again.
+              </p>
+            </div>
+          ) : null}
+
+          <CaptureNote message={captureError} />
+
           {!engineReady ? <EngineNotice enabled status={engine} problem={statusProblem} /> : null}
+
+          {samples.length >= 1 ? <SampleStrip samples={samples} /> : null}
         </div>
       ) : null}
 
       {step === 3 && employee ? (
         <div className="flex flex-col gap-4">
-          <SelectedEmployee employee={employee} />
-
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              disabled={!engineReady || camera !== "live" || samples.length >= TARGET_SAMPLES}
+              disabled={
+                !engineReady || camera !== "live" || capturing || samples.length >= TARGET_SAMPLES
+              }
               onClick={() => void captureBurst()}
             >
               {engineReady ? (
-                <><RefreshCw className="size-4" aria-hidden />Capture samples</>
+                capturing ? (
+                  <>
+                    <LoaderCircle className="size-4 animate-spin" aria-hidden />
+                    Capturing…
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="size-4" aria-hidden />
+                    Capture {Math.max(0, TARGET_SAMPLES - samples.length)} more sample
+                    {TARGET_SAMPLES - samples.length === 1 ? "" : "s"}
+                  </>
+                )
               ) : (
-                <><ShieldQuestion className="size-4" aria-hidden />Engine is not ready</>
+                <>
+                  <ShieldQuestion className="size-4" aria-hidden />
+                  Engine is not ready
+                </>
               )}
             </Button>
             {samples.length > 0 ? (
@@ -329,12 +373,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
             </p>
           </div>
 
-          {captureError ? (
-            <p className="flex items-start gap-2 rounded-[8px] border border-negative/25 bg-negative-tint px-3.5 py-2.5 text-sm text-navy">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-negative" aria-hidden />
-              {captureError}
-            </p>
-          ) : null}
+          <CaptureNote message={captureError} />
 
           {!engineReady ? <EngineNotice enabled status={engine} problem={statusProblem} /> : null}
 
@@ -345,8 +384,9 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
       {step === 4 ? (
         <div className="flex flex-col gap-4">
           <p className="text-sm leading-relaxed text-ink">
-            These {samples.length} frames are what the registration would be built from. Review them
-            before saving: on save they are sent to this portal&rsquo;s own server, which measures
+            These {samples.length} frames are what the registration would be built from, the first of
+            them the main frame taken at the camera step. Review them before saving: on save they are
+            sent to this portal&rsquo;s own server, which measures
             each face in them and keeps only the numbers it derives. The pictures are not stored, and
             this page drops them the moment it is left.
           </p>
@@ -354,7 +394,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
           <ul className="flex flex-col gap-1.5 rounded-[8px] bg-canvas px-3.5 py-3 text-xs text-ink-soft">
             {samples.map((sample, index) => (
               <li className="numeric flex flex-wrap gap-x-4" key={index}>
-                <span>sample {index + 1}</span>
+                <span>{index === 0 ? "main frame" : `sample ${index + 1}`}</span>
                 <span>{Math.round(sample.jpeg.size / 1024)} KB sent</span>
                 <span>brightness {sample.quality.luminance}</span>
                 <span>contrast {sample.quality.contrast}</span>
@@ -374,8 +414,6 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
 
       {step === 5 && employee ? (
         <div className="flex flex-col gap-4">
-          <SelectedEmployee employee={employee} />
-
           <label className="flex items-start gap-3 rounded-[12px] border border-line bg-surface p-4 shadow-card">
             <input
               checked={consent}
@@ -401,12 +439,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
             stored. Saving replaces any template already on file for this employee.
           </p>
 
-          {saving && !saving.ok ? (
-            <p className="flex items-start gap-2 rounded-[8px] border border-negative/25 bg-negative-tint px-3.5 py-2.5 text-sm text-navy">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-negative" aria-hidden />
-              {saving.message}
-            </p>
-          ) : null}
+          {saving && !saving.ok ? <CaptureNote message={saving.message} /> : null}
 
           <Button disabled={!consent || pending || !engineReady} onClick={save}>
             {pending ? (
@@ -419,12 +452,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-4">
-        <Button
-          disabled={step === 1}
-          onClick={() => setStep((value) => Math.max(1, value - 1))}
-          size="sm"
-          variant="ghost"
-        >
+        <Button disabled={step === 1} onClick={goBack} size="sm" variant="ghost">
           <ArrowLeft className="size-4" aria-hidden />
           Back
         </Button>
@@ -436,7 +464,7 @@ export function FaceEnrollment({ preselected }: { preselected: Hit | null }) {
           ) : null}
           <Button
             disabled={!canAdvance || step === 5}
-            onClick={() => setStep((value) => Math.min(5, value + 1))}
+            onClick={advance}
             size="sm"
           >
             {step === 4 ? "To consent" : "Continue"}
@@ -558,6 +586,89 @@ function EmployeeStep({
           ))}
       </ul>
     </div>
+  );
+}
+
+/**
+ * The live preview, with its own start and stop control.
+ *
+ * It is rendered by the wizard rather than by a step, and it is given the ref callback the camera
+ * hook exposes, so the element that carries the stream is the same one from the framing check to the
+ * last sample. A preview that is remounted mid-flow is how a camera that is plainly running — the
+ * indicator is lit, the picture is on screen — ends up reported as one that "has not produced a frame
+ * yet": the pixels are read from whichever element is on screen, and an element that was never handed
+ * the stream has none.
+ */
+function CameraStage({
+  attachVideo,
+  camera,
+  onStop,
+  onStart,
+}: {
+  attachVideo: (node: HTMLVideoElement | null) => void;
+  camera: CameraStatus;
+  onStop: () => void;
+  onStart: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="relative overflow-hidden rounded-[12px] border border-line bg-navy shadow-card">
+        <video
+          ref={attachVideo}
+          playsInline
+          muted
+          className={`block aspect-[4/3] w-full -scale-x-100 bg-navy object-contain ${
+            camera === "live" ? "" : "opacity-0"
+          }`}
+        />
+        {camera !== "live" ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+            {camera === "starting" ? (
+              <Camera className="size-9 animate-pulse text-cyan" aria-hidden />
+            ) : (
+              <CameraOff className="size-9 text-surface/60" aria-hidden />
+            )}
+            <p className="text-sm font-semibold text-surface">{CAMERA_COPY[camera].title}</p>
+            <p className="max-w-sm text-xs leading-relaxed text-surface/70">
+              {CAMERA_COPY[camera].body}
+            </p>
+          </div>
+        ) : (
+          <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <span className="block size-[min(52vw,13rem)] rounded-full border-[3px] border-surface/80 shadow-[0_0_0_9999px_rgba(16,23,39,0.45)]" />
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {camera === "live" ? (
+          <Button onClick={onStop} variant="secondary">
+            <CameraOff className="size-4" aria-hidden />
+            Stop camera
+          </Button>
+        ) : (
+          <Button disabled={camera === "starting"} onClick={onStart}>
+            <Camera className="size-4" aria-hidden />
+            Start camera
+          </Button>
+        )}
+        <p className="text-xs leading-relaxed text-ink-soft">
+          Shoulders and both eyebrows inside the circle, the face roughly 30–60 cm from the lens,
+          light in front of the person rather than behind them.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function CaptureNote({ message }: { message: string | null }) {
+  if (!message) return null;
+
+  return (
+    <p className="flex items-start gap-2 rounded-[8px] border border-negative/25 bg-negative-tint px-3.5 py-2.5 text-sm text-navy">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-negative" aria-hidden />
+      {message}
+    </p>
   );
 }
 
