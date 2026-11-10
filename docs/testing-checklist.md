@@ -5,7 +5,7 @@ linked Neon branch. Results are copied from the logs in `.qa/`, not asserted fro
 suite has not been re-run since a change, the date in this file is the honest answer to "is it green
 for that change?".
 
-**Last full pass: 9 November 2026, later the same day**, with the server-side ONNX runtime in it,
+**Previous full pass: 9 November 2026, later the same day**, with the server-side ONNX runtime in it,
 against a production build served on `:3111` (`npx next start -p 3111`, `Ready in 668ms`): the sixteen
 non-browser suites ran in order in one process and all sixteen passed (`.qa/regression-runtime.log`),
 and two of those sixteen now load both models and run real inference inside the chain. The four browser
@@ -19,13 +19,33 @@ suites were then re-run against that same build, one at a time: `_qa_viewports` 
 **10 November 2026, the enrollment camera.** `_qa_face_camera` — the fifth browser suite, and the first
 that drives a camera — was added the same morning it found its bug, and 31 checks passed against a
 production build served on `:3119` (`npx next start -p 3119`, `Ready in 840ms`, engine `ready` after one
-`checking` reply): `.qa/camera_pass.log`. Nothing else was re-run that morning, so the paragraph above
-remains the last full pass of everything else. Two things that paragraph already warns about were paid
+`checking` reply): `.qa/camera_pass.log`. Nothing else was re-run that morning, so at the time the
+paragraph above was still the last full pass of everything else — the chain below has since overtaken
+it. Two things that paragraph already warns about were paid
 for again: the first green-looking run of the new suite was against `npm run dev` on `:3111`, which served
 a step caption written days earlier, so a rewritten string proved the bundle was stale; and the second
 run answered that stale shell with `This screen could not load` in the page. The suite now retries a page
 that reports it could not build, and the only trustworthy answer for a browser suite is a server started
 after the build being judged.
+
+**Last full pass: 10 November 2026, the Employees Monthly Record.** The full non-browser chain ran twice against a
+production build served on `:3141` (`npx next start -p 3141`, `Ready in 748ms`). The first pass was
+**17 of 18**, and the failure was the harness rather than the portal: `_test_monthly_record_http` read
+only `PROBE_BASE_URL`, so inside the chain it fell back to `:3111` — a server started from an earlier
+build, which has no such route — and every request answered 404, including the workbook checks that
+then crashed on unpacking an error page. It now reads `PROBE_BASE_URL ?? APP_URL ?? :3111` like the
+other HTTP suites, and refuses to parse a body that is not a zip. The re-run was **18 suites, 18
+passed** (`.qa/regression_monthly2.log`; the first pass is kept as `.qa/regression_monthly.log`), with
+`_test_monthly_record` 14 s and `_test_monthly_record_http` 15 s. The app was then built once more
+and every browser suite for this work re-run, one at a time, against a server started from that build
+(`npx next start -p 3161`), which is the only answer a browser suite can be trusted from:
+`_qa_viewports` **148 screen/width measurements, 0 failing, no browser notices at all**
+(`.qa/monthly_viewports6.log` — the first pass on this screen failed all eight widths, see §4),
+`_qa_monthly_print` **passed** with both views at one page each, `_test_monthly_record` and
+`_test_monthly_record_http` both green again on that same build, and
+`_qa_accessibility` re-run to 23 screens × 2 widths with `findings=0` on all 46 rows.
+`npm run typecheck` and `npm run lint` produce no output. Nothing was published to any public origin, and
+the three 2020 fixture days each suite wrote were deleted by its own teardown.
 
 **Previous full pass: 9 November 2026**, with the face module and the `removeFaceRegistration()` move into
 `src/server/deletion.ts` in it, against a production build served on `:3212` (`npx next start -p 3212`,
@@ -46,11 +66,30 @@ after their tasks were reported stopped. Before trusting a port, list the `node.
 command line names it — `Get-CimInstance Win32_Process -Filter "Name='node.exe'"` — and stop those
 PIDs, then confirm the port answers nothing.)
 
+**The same trap, seen by a person instead of a harness (10 Nov).** Six `next start` processes were live
+when the owner opened the portal and reported that the public pages had lost their styling: the directory
+and the sign-in screen arrived as bare HTML — serif headings, native inputs, default blue underlined
+links. Nothing was wrong with the design system. The port they were browsing, `:3111`, had been booted at
+23:16 on 9 Nov and every `npm run build` since had rewritten `.next` underneath it, so it answered
+**404 / `Not Found` / 9 bytes** for both stylesheets — `/_next/static/chunks/321glph8rvih4.css` and
+`3n54314147ykn.css` — while serving every JS chunk, the favicon and the HTML itself 200. A page with its
+scripts and none of its CSS is exactly what those screenshots show. The five other live ports, each
+booted after a later build, answered 200 / `text/css` / 58192 bytes for the identical URL. Stopping all
+six and starting one fresh on `:3111` from the current build (`Ready in 867ms`) returned it: 97 rules
+parsed from the one stylesheet, `Inter` resolved on `body` and `h1`, `--color-cyan` computing to
+`#0196c8`, the sign-in button at `rgb(1, 109, 144)` with white text and an 8px radius, and the new
+`/dashboard/reports/employees-monthly-record` answering 200 with both chunks attached. **Read this
+before believing that a styling regression exists: fetch the stylesheet URL the page itself names, on the
+port being looked at, and check the status code — the markup is not the evidence.**
+
 What the removal changed in the harness: `scripts/_qa_phase5_audit.mts` and `scripts/_peek_audit.mts`
 are deleted, `scripts/_qa_db_integrity.mts` asks 17 questions rather than 19, and
 `scripts/_qa_regression.mts` ran thirteen non-browser suites rather than fourteen. The face module
 took it back to fourteen with `_test_face_flow`, and to sixteen with `_test_face_pipeline` and
-`_test_face_http` once the weights arrived and the models began running on the server.
+`_test_face_http` once the weights arrived and the models began running on the server. The monthly
+record adds two — `_test_monthly_record` for the calendar, the matrix and the workbook, and
+`_test_monthly_record_http` for the streamed page and the download — and `_qa_monthly_print` is the
+sixth browser suite.
 
 Browser markup is measured against a production build because a long-running `next dev` process keeps
 serving the partial-prerendered shell it captured before the change: against the dev server on `:3000`
@@ -66,10 +105,10 @@ Related: [`security-guidelines.md`](security-guidelines.md) · [`deployment.md`]
 
 | What | Command |
 | --- | --- |
-| All 14 non-browser suites in order | `APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
+| All 18 non-browser suites in order | `APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
 | One suite | `APP_URL=http://localhost:3210 NODE_OPTIONS="--conditions=react-server" node ./node_modules/tsx/dist/cli.mjs scripts/<name>.mts` |
 | A subset | `QA_SUITES=_test_qr,_qa_db_integrity APP_URL=http://localhost:3210 node ./node_modules/tsx/dist/cli.mjs scripts/_qa_regression.mts` |
-| The five browser suites | the same command, one at a time — they each open a Chrome debug port |
+| The six browser suites | the same command, one at a time — they each open a Chrome debug port |
 
 Two rules that exist because breaking them produced false failures, not real ones:
 
@@ -91,6 +130,8 @@ Two rules that exist because breaking them produced false failures, not real one
 | `_test_daily` | the day boundary is the company-timezone day, never UTC and never a stored wall time | PASS 9 Nov, 11 s |
 | `_test_employee_history` | one employee's history, totals and the filters the screen offers | PASS 9 Nov, 8 s |
 | `_test_reports` | the company dataset: ranges, statuses, department and search filters agree with the row queries | PASS 9 Nov, 4 s |
+| `_test_monthly_record` | the register's calendar and matrix: 31/28/29/30-day months, Feb 2100 not a leap year, the weekday read from the date, an impossible period falling back — then the data path against **three isolated 2020 fixture days** written through `markCheckIn`/`markCheckOut`/`correctSession` and deleted in the teardown: `already_open` adds no second punch, a correction surfaces both superseded times and the cell shows the corrected pair, an open day keeps its IN with an empty OUT and a status that is not Absent, a past-midnight stamp prints in the column its row was filed in, all 377 fixture cells cross-walked to their rows, and a 34-employee matrix written to a workbook that really has row 40 | PASS 10 Nov — `MONTHLY RECORD CHECKS PASSED` |
+| `_test_monthly_record_http` | the same report over HTTP against a built server: the Reports button labelled exactly `Employees Monthly Record`, an anonymous request that streams no date column and no roster name, December 2026 / February 2027 / February 2028 / April 2026 / January 2030 each rendering their own column count and only their own dates, `?year=nonsense&month=13` falling back to the month in progress, the download refused anonymously, a missing or unsupported format answered 400, and the delivered `.xlsx` holding `IN` then `OUT`, December's thirty-first column and the company name in the footer | PASS 10 Nov — `MONTHLY RECORD HTTP CHECKS PASSED` |
 | `_test_exports` | CSV/XLSX/PDF builders over a real dataset, and that a filter cannot widen an export past what the screen showed | PASS 9 Nov, 9 s — on a branch with no attendance it writes one probe session, deletes it again, and says so if it cannot |
 | `_test_account` | admin credential rules on throwaway fixtures: scrypt hashing, session-version bump signing everyone else out, no dummy admin | PASS 9 Nov, 14 s |
 | `_test_departments_settings` | department CRUD constraints and the singleton company settings row, both through the same statements the actions run | PASS 9 Nov, 20 s |
@@ -112,11 +153,12 @@ Two rules that exist because breaking them produced false failures, not real one
 
 | Suite | Proves | Last result |
 | --- | --- | --- |
-| `_qa_viewports` | every screen at 360/375/390/430/768/1024/1280/1440 measured from clipped boxes, plus screenshots in `.qa/render` | PASS 9 Nov, again later the same day against the server-side inference build — 140 screen/width measurements, 0 failing, and **no browser notices at all** (`.qa/runtime_viewports.log`). The two 404s per face-scanner width that the previous pass tolerated and explained are gone, which is the architecture change showing up where it should: the weights are read by the server, so no page asks for them any more. The three face screens are still in the list, which is why the count is 140 rather than 116. The reports screen now measures a day that is already on the branch instead of inserting one and deleting it — the unique index on `(employee_id, work_date)` used to make an interrupted run's leftover fatal for the next one |
-| `_qa_accessibility` | WCAG 2.2 AA measured in the rendered page: names, contrast against composited backgrounds, focus order and rings, target sizes, heading structure | PASS 9 Nov, again later the same day against the server-side inference build — 22 screens × 2 widths, 0 findings (`.qa/runtime_a11y.log`). The three face screens are still among the 22. The worst text contrast on any of them is 4.63:1, on the registration flow's step caption, above the floor the suite enforces; the scanner itself measures 5.08:1 with its engine notice, status panels and tabs rendered — which is the same page the engine now answers from the server rather than from a browser seam |
+| `_qa_viewports` | every screen at 360/375/390/430/768/1024/1280/1440 measured from clipped boxes, plus screenshots in `.qa/render` | PASS 9 Nov, again later the same day against the server-side inference build — 140 screen/width measurements, 0 failing, and **no browser notices at all** (`.qa/runtime_viewports.log`). The two 404s per face-scanner width that the previous pass tolerated and explained are gone, which is the architecture change showing up where it should: the weights are read by the server, so no page asks for them any more. The three face screens are still in the list, which is why the count is 140 rather than 116. The reports screen now measures a day that is already on the branch instead of inserting one and deleting it — the unique index on `(employee_id, work_date)` used to make an interrupted run's leftover fatal for the next one. **10 Nov: the register joined the sweep, taking it to 148 measurements, and it failed all eight widths on the first pass.** `documentElement.scrollWidth` was 2575 on a 1440px window: the page itself scrolled sideways into blank space. The `overflow: auto` box was not the failure — `overflow-x: hidden`, `overflow: clip` and a fixed width on it changed nothing — the sticky day headers were, because a `position: sticky` cell with no positioned ancestor contributes its overflow to the viewport rather than to its scroll box. `relative` on that box fixed it, and the register now measures `doc == viewport, overflow=none` at every width. The same run then reported 75 failures that were not layout: the harness's own admin seal lives 20 minutes and a 148-measurement sweep outlasts it, so every screen after the expiry was the login page. The seal now lives an hour, and the sweep re-run against a server started from the rebuilt bundle (`:3161`) came back **148 measurements, 0 failing, browser notices: none** (`.qa/monthly_viewports6.log`) |
+| `_qa_accessibility` | WCAG 2.2 AA measured in the rendered page: names, contrast against composited backgrounds, focus order and rings, target sizes, heading structure | PASS 9 Nov, again later the same day against the server-side inference build — 22 screens × 2 widths, 0 findings (`.qa/runtime_a11y.log`). The three face screens are still among the 22. The worst text contrast on any of them is 4.63:1, on the registration flow's step caption, above the floor the suite enforces; the scanner itself measures 5.08:1 with its engine notice, status panels and tabs rendered — which is the same page the engine now answers from the server rather than from a browser seam. **PASS 10 Nov against the monthly-record build — 23 screens × 2 widths, 46 rows, `findings=0` on every one of them** (`.qa/monthly_a11y.log`). The register is the new screen: 888 text nodes measured at 390px and 906 at 1280px, 14 keyboard stops, worst contrast 5.06:1 on the day header's 9px weekday caption — the cyan band and its white text are in that measurement, not assumed |
 | `_qa_click_through` | the profile panel driven by real DOM events: typed text, ticked boxes, confirm sheet, publish/revoke badge — each write checked in the page and in the server's own read. It checked the audit trail as well until that table was dropped | PASS 9 Nov, again later the same day against the server-side inference build — 17 checks, 0 failures (`.qa/runtime_click.log`). The same flow it covered before — attendance tick, publish, revoke, the old address refused — driven against the build whose `/api/face/*` routes now answer from a loaded engine, and it still ends with the profile published again at a new address, which the suite reports rather than hides. Two attempts in the earlier pass died in the script's own setup or mid-navigation with `UND_ERR_CONNECT_TIMEOUT` reaching Neon (`.qa/face_click_timeout.log`); that was the branch being unreachable from the harness process, not a failure of the portal |
 | `_qa_owner_pass` | the destructive controls driven in a real browser and then cancelled: every delete dialog read for what it promises and its password (and typed-name) gate, the settings reset card, the reports charts opened by hover and by Tab, the profile gate typed through, and the 404 — with the row counts of the reports window re-read afterwards to prove nothing went | PASS 9 Nov, again later the same day against the server-side inference build — 48 checks, 0 failures (`.qa/runtime_owner2.log`). It covers no face control, and cannot yet: the disable and delete dialogs only exist on a `registered` row, and nothing has been enrolled from a real camera. The password gate in front of the face delete is therefore untested in a browser. The first attempt at this pass wrote a log that could not be believed — the same `.qa/runtime_owner.log` was open in two processes at once, so its `ok` lines and its failure list disagreed, and one run died on an unsettled top-level await mid-navigation. Re-run alone into its own file, it is green. That is the harness rule about one browser suite at a time, cost by an interleaved log rather than by a shared Chrome port |
 | `_qa_face_camera` | the enrollment wizard walked in a browser with a camera attached to it: the step-2 preview really paints, the main-frame control posts a real frame to `/api/face/detect` and is answered by the ONNX detector, step 3's burst fills all six samples, **the same `<video>` element is on screen at step 3 as was tagged at step 2**, nothing on any step says the camera has not produced a frame, the review names the first sample the main frame, the consent step is reachable without ticking anything, the camera is closed before it, and no `/api/face/enroll` is ever posted — with the employee's registration count read before and after | PASS 10 Nov, 31 checks, 0 failures, against `:3119` (`npx next start -p 3119`, engine `ready`): `.qa/camera_pass.log`. Chrome is handed a y4m rendered from the three synthetic portraits of one person, so the detector sees a face — `getUserMedia` is real, the pixels are not from a webcam. The run registers nothing: it stops at consent, never ticks the box, and counts the row it did not write |
+| `_qa_monthly_print` | the register as it lands on paper, in Chrome under emulated print media at A4 landscape (1122×794): every date of the month on the sheet rather than only the scrolled window, the table inside the page width, the scroll box released, the sticky header un-pinned, the app chrome and every filter and button hidden, the register's own title band kept, and only recorded times printed. It writes three fixture days through `markCheckIn`/`markCheckOut`, prints the IN and the OUT view, and deletes them again in the teardown | PASS 10 Nov — both views 29 columns, table 1096px of the 1122px page, `overflow: visible`, `max-height: none`, header `static`, chrome and controls hidden, 3 IN and 2 OUT times, and **1 page each** as PDF (`.qa/render/monthly-record-{in,out}.pdf`, screenshots `.qa/render/monthly-record-{in,out}-print.png`). The first pass printed 2 pages and left Tailwind's 12px figures crowding their cells; the print stylesheet re-measures them to 7.5px, and the row padding is what brought it back to one sheet |
 
 The first run of this suite is the reason it exists. The wizard rendered its preview only inside the
 step-2 branch, so pressing Continue unmounted the element `grabFrame()` reads its pixels from: the
@@ -166,6 +208,7 @@ source rather than measured — see §11 of [`security-guidelines.md`](security-
 | a face screen's markup | `_qa_viewports` and `_qa_accessibility`, both of which now include the three face routes |
 | the inference path: `face-runtime.ts`, `face-pipeline.ts`, `face-frame.ts`, `face-capture.ts`, `src/app/api/face/**` | `_test_face_pipeline` (the models themselves, in process) and `_test_face_http` (the same code behind the routes, over HTTP, against a running build). Neither opens a camera: `getUserMedia`, the preview and the approval click belong to the browser suites, and none of them enrolls |
 | the capture path: `use-face-camera.ts`, `face-enrollment.tsx`, `face-scanner.tsx` | `_qa_face_camera` — the only suite that attaches a camera at all. A preview element that a step stops rendering is invisible to every other harness, and it is the failure this suite was written on |
+| the monthly record: `monthly-attendance-record.ts`, `reports/monthly-record.ts`, `monthly-record-workbook.ts`, `employees-monthly-record/**` | `_test_monthly_record` (calendar, matrix, workbook), `_test_monthly_record_http` (the streamed page and the download, against a running build) and `_qa_monthly_print` (what actually lands on paper). The print stylesheet is invisible to every non-browser suite — a page that measures 29 columns on screen can still print 2 pages, so only the Chrome run answers that |
 | a migration | read the SQL, `npm run db:backup`, then `_qa_db_integrity` against the branch |
 
 ## 8. What no suite covers, stated plainly

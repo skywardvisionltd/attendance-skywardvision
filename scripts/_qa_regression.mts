@@ -24,6 +24,8 @@ const suites = process.env.QA_SUITES
       "_test_daily",
       "_test_employee_history",
       "_test_reports",
+      "_test_monthly_record",
+      "_test_monthly_record_http",
       "_test_account",
       "_test_departments_settings",
       "_test_deletions",

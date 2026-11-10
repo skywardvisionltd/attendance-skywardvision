@@ -8,6 +8,7 @@ import {
   CheckCheck,
   Gauge,
   Hourglass,
+  Table2,
   Timer,
   TriangleAlert,
   Users,
@@ -23,6 +24,7 @@ import { ExceptionTable } from "@/components/reports/exception-table";
 import { ExportLinks } from "@/components/reports/export-links";
 import { isReportsView, ReportsViewTabs, type ReportsView } from "@/components/reports/view-tabs";
 import { Badge } from "@/components/ui/badge";
+import { ButtonLink } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { EmptyState, SkeletonBlock } from "@/components/ui/states";
 import { MiniStat, StatCard } from "@/components/ui/stat";
@@ -571,6 +573,12 @@ export default async function ReportsPage(props: { searchParams: Promise<RawPara
         breadcrumbs={[{ href: "/dashboard", label: "Dashboard" }, { label: "Reports" }]}
         description="Review employee attendance, working hours, punctuality, and daily activity across your organization."
         title="Attendance Reports"
+        actions={
+          <ButtonLink href="/dashboard/reports/employees-monthly-record" size="sm" variant="dark">
+            <Table2 className="size-4" aria-hidden />
+            Employees Monthly Record
+          </ButtonLink>
+        }
       />
       <Suspense
         fallback={

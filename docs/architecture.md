@@ -178,6 +178,12 @@ prints it. Two rules keep the artefacts honest:
 - **A download is an authorisation.** Each export route re-resolves the viewer (admin session, or a
   live token plus its gate) before writing a byte. `/p/[token]/attendance/export` on a closed or
   gated link returns the gate, not a file.
+- **One export keeps a paper layout.** The Employees Monthly Record workbook
+  (`src/server/exports/monthly-record-workbook.ts`) is the exception to the tabular `sendReport` path:
+  the owner's register has a merged title band, a floating lockup and two identically laid out `IN` /
+  `OUT` sheets, so it is built directly with exceljs. It still re-checks the admin, re-queries the
+  month and logs the download like every other file, and it writes only what
+  `attendance_sessions` holds — an empty day is an empty cell.
 
 ## Operational logging (`src/server/log.ts`)
 

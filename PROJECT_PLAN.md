@@ -463,6 +463,114 @@ still unmeasured and §4 — uncalibrated thresholds, no liveness — is still t
 consent on purpose, so still no browser flow has written a registration or opened the disable/delete
 face dialogs.
 
+### Employees Monthly Record — the paper register, made from the database · done
+
+The owner's month still closes on a spreadsheet: the Skyward lockup centred in a white band, a navy
+strip reading `DAILY EMPLOYEES ATTENDANCE RECORD`, one blue column per calendar day with the day
+number over its weekday, the people down the left, and a time in the box where a person's row meets
+a date's column. `docs/reference/Monthly_Attendance_Records_Template.xlsx` is that sheet — moved out of
+`public/` before this was committed, because it names thirteen real employees and anything under `public/`
+is served verbatim, unauthenticated, at a guessable URL. Nothing reads it at runtime; the workbook builder
+carries the `FF007FDE` blue, the row heights and the column widths measured from it. This pass
+reproduces it — on screen, on paper and in a download — from the rows every other report already
+reads. No table, column or existing query changed.
+
+**What was added**
+- `src/lib/monthly-attendance-record.ts` — the calendar and the matrix. One entry per real date of
+  the month, so February gives 28 or 29 columns and April 30; the weekday is read from the date, not
+  counted from a starting cell. The matrix buckets a session by its company-local day and keeps the
+  earliest check-in and the latest check-out as the two figures, with every other fact a cell needs
+  (status, source, late, minutes, corrections, punch counts) carried along for the popover.
+- `src/server/reports/monthly-record.ts` — the loader. It deliberately does **not** go through
+  `resolveRange`, which clamps a period to today and caps it at 92 days: this report is allowed to
+  look ahead, so a future month renders its full grid empty rather than collapsing to one column.
+  One bounded `rangeBounds` window, two queries (`listEmployees`, `listAttendanceSessions`), no
+  per-employee loop.
+- `src/app/dashboard/reports/employees-monthly-record/` — the page, its `?year=&month=&view=`
+  controls, and `export/route.ts`. `requireAdmin()` is awaited inside the Suspense child that runs
+  the queries and inside the route handler, not only in the dashboard layout.
+- `src/components/reports/monthly-record-{grid,tabs,period-picker}.tsx` — the register itself
+  (sticky name column, sticky date header, horizontal scroll at 31 columns, `—` in an empty box),
+  the IN | OUT tabs over one grid, and the month/year pickers.
+- `src/server/exports/monthly-record-workbook.ts` — the download: sheet `IN` then sheet `OUT`, the
+  template's blue `#007FDE` header band, its merged title, gridlines off, and the owner's logo
+  through the new `logoPng()` in `src/server/exports/brand.ts` (ExcelJS cannot place an SVG; absent
+  the PNG, the sheet still builds and the band stays blank).
+- `monthly-record-print.css` — see below.
+- `src/app/dashboard/reports/page.tsx` — the entry button, labelled exactly **Employees Monthly
+  Record**.
+
+**The rules it holds**
+- Times come from `attendance_sessions` only. An empty box is an empty box: it prints `—` on screen
+  and nothing at all in the file, and is never labelled Absent.
+- A day belongs to the company timezone (`company_settings.timezone`), so a session filed for
+  2020-02-07 and stamped 01:30 on the 8th in Karachi prints under the 7th — the column the row was
+  filed in, not the UTC date of its timestamp.
+- Nothing is hardcoded to December 2026, to the template's thirteen names, or to thirty rows.
+
+**What was actually run.** `npm run typecheck` 0 errors, `npm run lint` silent, `npm run build`
+exit 0. The whole non-browser chain ran against a server started from that build
+(`npx next start -p 3141`): **18 suites, 18 passed** (`.qa/regression_monthly2.log`). The first chain
+run was 17 of 18 and the failure was in the new harness, not the portal — `_test_monthly_record_http`
+read only `PROBE_BASE_URL`, so inside the chain it fell back to `:3111`, a server from an earlier
+build with no such route, and every request 404'd; it now reads `APP_URL` like the other HTTP suites
+and refuses to unpack a body that is not a zip. `_qa_accessibility` was re-run with the register added
+to its screens: **23 screens × 2 widths, `findings=0` on all 46 rows**, the new screen's worst contrast
+5.06:1 on the 9px weekday caption. Three suites, one at a time:
+- `scripts/_test_monthly_record.mts` — the calendar (31/28/29/30-day months, Feb 2100 not a leap
+  year, an impossible period falling back), then the whole data path against a **fixture month of
+  three isolated 2020 days written through `markCheckIn`/`markCheckOut`/`correctSession`** and
+  deleted in the teardown: a second punch on an open day returns `already_open` and adds nothing, a
+  correction surfaces both superseded times and the cell shows the corrected pair, an open day keeps
+  its IN with an empty OUT and a status that is not Absent, and a past-midnight stamp stays in the
+  column its row was filed in. All 377 cells of the fixture matrix were cross-walked against their
+  rows. The 34-employee case runs through the in-memory matrix and the real workbook builder —
+  `the file writes past the template's thirty rows` — because seeding people onto the live roster
+  would be fake data.
+- `scripts/_test_monthly_record_http.mts` — the same thing over HTTP against the built app: the
+  Reports button with its exact label, an anonymous request that streams no date column and no name,
+  December 2026 / February 2027 / February 2028 / April 2026 / January 2030 each rendering their own
+  column count, a bad `?year=nonsense&month=13` falling back to the month in progress, and the
+  download answering as a real `.xlsx` with `IN` then `OUT`, December's thirty-first column and the
+  company's name in the footer.
+- `scripts/_qa_monthly_print.mts` — **the print pass, in headless Chrome under emulated
+  print media at A4 landscape.** Both views measured 29 date columns with a table 1096px wide on a
+  1122px page, the scroll box released (`overflow: visible`, `max-height: none`), the sticky header
+  un-pinned, the app chrome and every filter/button hidden, the register's own title band still
+  there, and only recorded times on the sheet. Screenshots and PDFs land in `.qa/render/`; the PDFs
+  came back as **1 page each** once the print stylesheet re-measured the cells.
+
+**What the print stylesheet had to fix.** The grid is built to scroll — 31 columns will not fit a
+laptop — so on paper the scroll box is released, the sticky columns are un-pinned (a pinned cell
+repeats down the page), and every cell is re-typed: a day column is a seventh of its on-screen width,
+so Tailwind's 12px figures crowd and wrap unless the sheet says 7.5px. The screen's breadcrumb and
+description paragraph are hidden, because the sheet carries its own title band and month strip.
+
+**What the viewport sweep caught, and it was not the print.** Adding the screen to
+`scripts/_qa_viewports.mts` failed all eight widths immediately, and the reason was invisible in the
+markup: `documentElement.scrollWidth` was 2575 on a 1440px window, so the *whole page* scrolled
+sideways into blank space even though the register had its own `overflow: auto` box. Setting
+`overflow-x: hidden`, `overflow: clip` or a fixed width on that box changed nothing — which rules out
+"the box is not clipping" as an explanation and pointed at the real rule: **a `position: sticky` cell
+is a positioned element, and a positioned element with no positioned ancestor contributes its overflow
+to the viewport, not to the scroll box.** The day headers and the two frozen columns are exactly that.
+Making the scroll box `relative` gives them a containing block, and the document width dropped to the
+window width at every size. The same run then reported 75 failures that were not layout at all: the
+harness mints its own admin seal with a 20-minute lifetime, and a 148-measurement sweep on this
+machine outlasts it, so every screen after the expiry answered with the login page. The seal now lives
+an hour, and the sweep, re-run against a server started from the rebuilt bundle (`npx next start -p 3161`),
+came back **148 screen/width measurements, 0 of them failing, browser notices: none**
+(`.qa/monthly_viewports6.log`) — with `_test_monthly_record`, `_test_monthly_record_http` and
+`_qa_monthly_print` all green again on that same `:3161` build, and `typecheck`/`lint` still silent.
+
+**What is not proven.** The branch holds no attendance for the month in progress, so the live-month
+checks report 0 days and say so instead of passing vacuously — the populated-cell assertions belong
+to the fixture month. Thirty-four employees are proven in the matrix and the file, not on a screen
+with a real roster of 34 people. `_qa_accessibility` walks the register's tab order (14 stops at both
+widths) and measures its contrast, but no suite clicks a populated cell to open its detail panel, so
+the popover's contents are checked in the matrix and the markup, not in a browser. Contrast for the
+new screen is measured, not assumed.
+
 ### Phase 5 — not planned
 
 Object storage for photographs, deployment performed rather than prepared, log retention. Nothing

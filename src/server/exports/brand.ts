@@ -88,3 +88,20 @@ export function logoSvg(asset: LogoAsset = "SKYWARD_LOGO"): string | null {
     return null;
   }
 }
+
+let logoPngCache: Buffer | null | undefined;
+
+/**
+ * ExcelJS cannot place an SVG, so the workbook gets the raster lockup lifted out of the owner's
+ * own attendance template. It is the same mark as `SKYWARD_LOGO.svg`, and the same rule applies:
+ * absent, the sheet is still produced and the merged band simply stays blank.
+ */
+export function logoPng(): Buffer | null {
+  if (logoPngCache !== undefined) return logoPngCache;
+  try {
+    logoPngCache = readFileSync(join(process.cwd(), "public", "SKYWARD_LOGO.png"));
+  } catch {
+    logoPngCache = null;
+  }
+  return logoPngCache;
+}

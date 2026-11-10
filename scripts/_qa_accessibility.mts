@@ -1,7 +1,7 @@
 /**
  * Phase 4, Part 11: WCAG 2.2 AA measured in the running app, not asserted from the markup.
  *
- * A headless Chrome loads every screen the product has — the login page, all thirteen dashboard
+ * A headless Chrome loads every screen the product has — the login page, every dashboard
  * segments, the three public share pages, the password gate and a dead link — at a phone width and a
  * desktop width, and runs a real accessibility audit inside the page: contrast is computed from the
  * *used* colours (CSS colours are normalised through a canvas, so `oklab`/`color-mix` values resolve
@@ -85,6 +85,7 @@ const screens: Screen[] = [
   { key: "daily", url: `${BASE}/dashboard/attendance`, auth: true },
   { key: "employee-history", url: `${BASE}/dashboard/attendance/employees/${subjectRow.id}`, auth: true },
   { key: "reports", url: `${BASE}/dashboard/reports`, auth: true },
+  { key: "monthly-record", url: `${BASE}/dashboard/reports/employees-monthly-record`, auth: true },
   { key: "scanner", url: `${BASE}/dashboard/scanner`, auth: true },
   { key: "face-scanner", url: `${BASE}/dashboard/face-scanner`, auth: true },
   { key: "faces", url: `${BASE}/dashboard/face-scanner/faces`, auth: true },

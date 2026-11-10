@@ -6,6 +6,8 @@
 ├── PROJECT_PLAN.md           scope, phase status, working agreement
 ├── README.md                 setup, commands, first admin
 ├── docs/                     this folder
+│   └── reference/            the owner's own paper register, kept for its layout and colours — it
+│                             names real staff, so it lives here rather than in `public/`
 ├── drizzle/                  generated SQL migrations + `meta/` journal
 ├── drizzle.config.ts         schema → dialect `postgresql`, out `./drizzle`
 ├── neon.ts                   artifact written by `neon init`
@@ -46,8 +48,9 @@
 │   ├── _backup_db.mts        `npm run db:backup`: row counts of every table into .qa/backups/
 │   └── _probe_*.mts · _audit_db.mts · _verify_db.mts · _ids.mts · _mint_session.mts · _peek_*.mts ·
 │       _contrast_calc.mts    ad-hoc inspection
-├── public/
+├── public/                   served verbatim, no gate — nothing private ever goes here
 │   ├── SKYWARD_LOGO.svg      supplied full lockup — login, expanded sidebar, profile
+│   ├── SKYWARD_LOGO.png      the same lockup as a raster, for the monthly-record workbook only
 │   └── SKYWARD_LOGO_ICON.svg supplied mark — collapsed sidebar, mobile, browser icon
 └── src/
     ├── app/
@@ -85,7 +88,9 @@
     │       ├── face-scanner/ camera face check-in / check-out with the approval step, and
     │       │                 faces/ (registrations table, filters, row actions) +
     │       │                 faces/new (the five-step capture flow)
-    │       ├── reports/      aggregates: daily, department, per-employee + export
+    │       ├── reports/      aggregates: daily, department, per-employee + export, and
+    │       │                 employees-monthly-record/ (the paper register as a page: month/year
+    │       │                 pickers, IN | OUT, print stylesheet, and its own export route)
     │       ├── departments/  create, search, edit, activate/deactivate, counts
     │       ├── public-profiles/ roster-wide publish / revoke / directory-listing controls
     │       ├── directory/    the public switch, its link and password, live preview
@@ -116,7 +121,11 @@
     │   │                     face-status
     │   ├── reports/          activity-bars · breakdown-bars · chart-tooltip (the shared hover/focus
     │   │                     card both charts open) · delete-range-control (password-confirmed) ·
-    │   │                     exception-table · export-links · view-tabs
+    │   │                     exception-table · export-links · view-tabs ·
+    │   │                     monthly-record-grid (the register: sticky name column and date header,
+    │   │                     `—` in an empty box, a cell that opens its own detail) ·
+    │   │                     monthly-record-tabs (IN | OUT over that one grid) ·
+    │   │                     monthly-record-period-picker (month and year, the month the company is in)
     │   ├── department/       department-actions (create form + row menu, including the delete)
     │   ├── public/           public-shell (header with the Admin dashboard button, print chrome,
     │   │                     ShareUnavailable) · share-gate-form (password gate)
@@ -150,6 +159,8 @@
     │   ├── qr-art.ts         navy-on-white QR as SVG (pages) or PNG (cards), via `qrcode`
     │   ├── time.ts           UTC ↔ company timezone, range bounds, formatters, requestTime()
     │   ├── date-range.ts     presets (today / 7 / 30 / month) and `from`/`to` resolution
+    │   ├── monthly-attendance-record.ts  one month's calendar (28/29/30/31 real dates, weekday read
+    │   │                     from the date) and the employee × date matrix of earliest IN / latest OUT
     │   ├── week-days.ts      mon–sun keys, labels and ordering
     │   ├── search-params.ts  typed readers for the URL state + `toLinkParams`
     │   ├── like.ts           escaped ILIKE pattern helper
@@ -162,9 +173,14 @@
         │                     reports (the range delete) · profiles · directory · share ·
         │                     faces (recognize / approve / enroll / disable / delete / settings)
         ├── exports/          card · profile-document · document (pdfkit) · report-tables · workbook ·
+        │                     monthly-record-workbook (the register as IN and OUT sheets, the template's
+        │                     blue band and merged title, gridlines off) ·
         │                     csv · photo (SSRF-guarded fetch of an admin-typed image URL) · builders ·
         │                     brand · download
-        ├── reports/          dataset.ts — the one aggregation the reports page and its exports share
+        ├── reports/          dataset.ts — the one aggregation the reports page and its exports share ·
+        │                     monthly-record.ts — one month of the whole company for the grid, the
+        │                     print and the workbook; it reads a period without clamping it to today,
+        │                     so a future month renders its full grid rather than one column
         ├── profiles.ts       the public-profile domain: visibility map, publish / revoke / password,
         │                     address rename — nothing it does is recorded anywhere afterwards
         ├── slugs.ts          the /employee/<slug> namespace: slugify, resolve (active or retired),

@@ -255,6 +255,29 @@ What went, and what is left:
   a removal, not a switch — the writer, the table and the screen are gone, and nothing can be turned
   back on.
 
+### Employees Monthly Record (November 2026)
+
+The owner's paper register — `Monthly_Attendance_Records_Template.xlsx`, kept in `docs/reference/` — became a
+report. It is deliberately not in `public/`: that sheet names thirteen real employees, and everything under
+`public/` is served verbatim with no gate, so a copy there would put the roster at one guessable URL on the
+deployed site. Nothing reads it at runtime — the workbook builder carries the colours and metrics it was
+measured from. Reports now offers **Employees Monthly Record**, a page whose grid is the template's layout
+(logo band, navy title strip, one column per real calendar date with the weekday under the number, the
+people down the left) with IN | OUT tabs over it, month/year pickers that read the company timezone, a
+detail panel per populated cell, a print stylesheet that puts the whole month on one landscape sheet,
+and an `.xlsx` download whose two worksheets are named `IN` and `OUT`.
+
+- It reads `employees` and `attendance_sessions` through the existing queries — earliest check-in and
+  latest check-out per person per company day, bucketed by the stored `work_date`, never by a UTC
+  date. An empty box stays empty; it is never labelled Absent. No table, column or shared query
+  changed, and the report writes nothing.
+- `src/lib/monthly-attendance-record.ts`, `src/server/reports/monthly-record.ts`,
+  `src/server/exports/monthly-record-workbook.ts`, `src/components/reports/monthly-record-*`,
+  `src/app/dashboard/reports/employees-monthly-record/`.
+- QA: `_test_monthly_record`, `_test_monthly_record_http` and the sixth browser suite
+  `_qa_monthly_print`, plus the register added to `_qa_accessibility`. The full list, with the numbers
+  each run measured, is in [`testing-checklist.md`](testing-checklist.md).
+
 ## Phase 5 — if it ever happens
 
 Object storage for photographs instead of pasted https links, deployment *performed* rather than

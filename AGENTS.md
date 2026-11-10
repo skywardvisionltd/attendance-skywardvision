@@ -27,8 +27,16 @@ phase status before starting work.
 | Create the share-link sealing key | `npm run share:key` |
 | Create the face-template sealing key | `npm run face:key` |
 | QA suites against the real branch | `NODE_OPTIONS="--conditions=react-server" npx tsx scripts/_test_<flow>.mts` · `... scripts/_qa_<area>.mts` |
-| Browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`, `_qa_owner_pass`, `_qa_face_camera`) | run **one at a time** — each opens its own Chrome debug port and refuses to start if it already answers; two of them in one browser measure each other's pages. `_qa_face_camera` additionally needs a server started from a fresh `npm run build`: against `next dev` it re-measures a stale bundle |
-| All fourteen non-browser suites | `node scripts/_qa_regression.mts` — **one run at a time**: the suites share the live rows, so two overlapping runs report failures neither caused |
+| Browser suites (`_qa_viewports`, `_qa_accessibility`, `_qa_click_through`, `_qa_owner_pass`, `_qa_face_camera`, `_qa_monthly_print`) | run **one at a time** — each opens its own Chrome debug port and refuses to start if it already answers; two of them in one browser measure each other's pages. `_qa_face_camera` and `_qa_monthly_print` additionally need a server started from a fresh `npm run build`: against `next dev` they re-measure a stale bundle |
+| All non-browser suites | `node scripts/_qa_regression.mts` — **one run at a time**: the suites share the live rows, so two overlapping runs report failures neither caused. The HTTP suites (`_test_monthly_record_http`, `_qa_admin_screens`, `_qa_public_pages`, `_test_face_http`) need a server of the current build, reachable as `APP_URL`/`PROBE_BASE_URL` (default `http://localhost:3111`) |
+
+Never let `next start` processes pile up. Each one holds the `.next` tree it booted from, and every later
+`npm run build` rewrites that tree underneath it: the stale server keeps answering 200 for its HTML and
+every JS chunk but **404s both `/_next/static/chunks/*.css`**, so the portal renders as bare, unstyled HTML
+and the report reads as a styling regression. Before investigating "the design system broke", fetch the
+stylesheet URL the page itself names on the port being browsed and check its status; if it is a 404, stop
+the stale server — `Get-CimInstance Win32_Process -Filter "Name='node.exe'"` shows the PIDs whose command
+line names the port — and start one from the current build. Keep exactly one live server.
 
 Never redirect the dev server's output to a file inside the project tree (`npm run dev > .qa/dev.log`).
 Turbopack watches the tree, so every log line the server writes invalidates the build, the invalidated

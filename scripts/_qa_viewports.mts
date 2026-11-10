@@ -116,6 +116,13 @@ const adminPages: Shot[] = [
   { key: "employee", url: `${BASE}/dashboard/employees/${subjectRow.id}`, needs: subjectRow.name, pw: -1, auth: true },
   { key: "daily", url: `${BASE}/dashboard/attendance`, needs: "Daily attendance", pw: -1, auth: true },
   { key: "reports", url: `${BASE}/dashboard/reports`, needs: "At a glance", pw: -1, auth: true },
+  {
+    key: "monthly-record",
+    url: `${BASE}/dashboard/reports/employees-monthly-record`,
+    needs: "Daily Employees Attendance Record",
+    pw: -1,
+    auth: true,
+  },
   { key: "scanner", url: `${BASE}/dashboard/scanner`, needs: "QR scanner", pw: -1, auth: true },
   { key: "face-scanner", url: `${BASE}/dashboard/face-scanner`, needs: "Face scanner", pw: -1, auth: true },
   { key: "faces", url: `${BASE}/dashboard/face-scanner/faces`, needs: "Registered faces", pw: -1, auth: true },
@@ -317,9 +324,11 @@ await command("Network.enable");
 
 // The admin screens are only reachable with a session, so the browser is handed the same seal the
 // dashboard itself issues. Public pages ignore it; the `SIGNED_OUT` runs below remove it again.
+// The lifetime is an hour because the sweep is long: a 148-measurement run on this machine outlasted
+// a 20-minute seal and every screen after the expiry reported the login page as a layout failure.
 const sessionValue = (() => {
   const body = Buffer.from(
-    JSON.stringify({ adminId: admin.id, expiresAt: Date.now() + 1_200_000, ver: admin.ver }),
+    JSON.stringify({ adminId: admin.id, expiresAt: Date.now() + 3_600_000, ver: admin.ver }),
   ).toString("base64url");
   return `${body}.${createHmac("sha256", process.env.AUTH_SECRET!).update(body).digest("base64url")}`;
 })();
@@ -378,7 +387,10 @@ const probe = `(() => {
         left = Math.max(left, nr.left);
         right = Math.min(right, nr.right);
       }
-      if (style.position === "fixed" || style.position === "sticky") break;
+      // "fixed" ends the walk because a fixed box is measured against the viewport, not against any
+      // ancestor's clip. "sticky" does not: a sticky cell is still clipped by the scroll box it lives
+      // in, so the walk has to keep climbing until it finds that box.
+      if (style.position === "fixed") break;
     }
     return { left, right };
   };
