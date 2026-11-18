@@ -5,6 +5,7 @@ import { PublicShell, ShareUnavailable } from "@/components/public/public-shell"
 import { ShareGateForm } from "@/components/public/share-gate-form";
 import { PublicProfileCard } from "@/components/public/public-profile-card";
 import { resolvePublicProfile } from "@/server/profiles";
+import { publicDownloadState } from "@/server/public-downloads";
 import { readPublicProfile } from "@/server/public-profile";
 import { shareReference } from "@/server/share-links";
 import { getSettings } from "@/server/queries";
@@ -52,16 +53,19 @@ export default async function PublicProfilePage(props: { params: Promise<{ token
     );
   }
 
-  const [profile, settings] = await Promise.all([
-    readPublicProfile(access.profileId),
-    getSettings(),
-  ]);
+  const profile = await readPublicProfile(access.profileId);
   if (!profile) return closed;
+
+  const [settings, credentialState] = await Promise.all([
+    getSettings(),
+    publicDownloadState(profile.employeeId),
+  ]);
 
   return (
     <PublicShell>
       <PublicProfileCard
         baseHref={`/p/${token}`}
+        credentialState={credentialState}
         profile={profile}
         timeZone={settings.timezone}
       />

@@ -21,9 +21,9 @@ Related: [`deployment.md`](deployment.md) · [`testing-checklist.md`](testing-ch
 
 | Question | Answer for this portal |
 | --- | --- |
-| Who is on the internet? | Nothing but the unlisted share pages. The dashboard is one admin's tool. |
+| Who is on the internet? | Nothing but the unlisted share pages, plus the four files those pages hand out (a profile's QR code and ID card, at each of its two addresses). The dashboard is one admin's tool. |
 | How many admins? | One account exists today; the schema supports more. There is no self-service signup of any kind. |
-| Biggest realistic risk | A leaked share URL, a leaked session cookie, or a weak admin password. |
+| Biggest realistic risk | A leaked share URL — since 2026-11-17 the profile page serves that person's live attendance QR and printable card to whoever opens it, so a forwarded link is a forwarded check-in code. Then a leaked session cookie, or a weak admin password. |
 | Second | An admin who is also the developer leaving `AUTH_SECRET`/`QR_CREDENTIAL_KEY`/`SHARE_TOKEN_KEY` in a repository. |
 | Not modelled | Multi-tenant isolation, per-role authorisation, insider threat from a second admin, DDoS, supply-chain compromise of the hosting provider. |
 | Assumed honest | The admin. They can see and change every employee record; nothing here defends against them. |
@@ -98,6 +98,7 @@ The rule is that **no sensitive read or write trusts its own entry point**:
 | Every export route under `/dashboard/**` | `await requireAdmin()` |
 | `/p/[token]`, `/directory/[token]`, their exports | share-token resolution only — never a session, and never the `employees` table |
 | `/`, `/employee/[slug]`, `/employee/[slug]/attendance`, its export | slug/token-free reads through `src/server/public-profile.ts`; the published/listed/active gate is re-evaluated per request, and where a password is set the gate runs before any field is projected |
+| `/employee/[slug]/qr`, `/employee/[slug]/card`, `/p/[token]/qr`, `/p/[token]/card` | deliberately no session (owner's decision, 2026-11-17). Each re-resolves the visitor's *own* address through `src/server/public-downloads.ts`, serves nothing unless the page it belongs to would render, redirects when the credential is no longer live, and never accepts an employee id as input — so the routes cannot be walked one record at a time |
 | `/api/health` | intentionally unauthenticated; returns `{status, database}` and nothing else |
 
 `src/lib/auth.ts` returns `null` for a cookie that names an admin who no longer exists, so deleting a
@@ -184,7 +185,7 @@ flow consults the other.
 | Stored for lookup | SHA-256 hex (`tokenHash`) | SHA-256 hex |
 | Stored for re-display | AES-256-GCM seal (`tokenCiphertext`/`tokenIv`/`tokenTag`) under `QR_CREDENTIAL_KEY` | same under `SHARE_TOKEN_KEY` |
 | Presented as | `skyward-attendance:v1:<token>` | `APP_URL/p/<token>`, `APP_URL/directory/<token>` |
-| Server-side render | `/api/employees/[id]/qr` returns a PNG/SVG. The secret never enters the DOM, a client payload, or a log. | The address is rendered only into the signed-in admin's own page. |
+| Server-side render | `/api/employees/[id]/qr` draws a PNG/SVG for the admin, and since 2026-11-17 so do the unauthenticated `/employee/[slug]/qr` and `/p/[token]/qr` (with the CR80 PDF at `/card` beside each). Every one of them returns image or PDF bytes only: the secret never enters the DOM, a client payload, or a log. | The address is rendered only into the signed-in admin's own page. |
 | Legacy | 32-character tokens issued before Phase 4 still resolve; every new issue is 32 bytes | — |
 
 Plaintext never sits in a row: the probes read live credential rows, unseal them, and assert the hash
@@ -194,6 +195,18 @@ matches and the ciphertext does not contain the secret.
 revoked or regenerated credential stops working immediately, and the old `payload` resolves to
 `revoked` rather than `unknown` so the scanner can say why. Share tokens are resolved per request the
 same way, so revoke is effective without a cache flush.
+
+**The public download of a live credential, stated plainly.** A profile page hands out its owner's
+check-in code to anyone holding the address, with no gate, no rate limit and no visitor identity — so
+a forwarded link is a forwarded credential, and a day can be recorded for a person who was nowhere near
+a scanner. What contains it is the same machinery the QR panel already has: regenerate or revoke, and
+every file already downloaded stops resolving on its next scan. That remedy is company-wide per person,
+not per leak — the employee's own printed card dies with the leaked copy, and they print a new one from
+the same public page. The download is one `public.qr_downloaded` / `public.card_downloaded` line in the
+process log carrying an employee id and nothing personal; there is no way to see *who* took a file. If
+this ever needs narrowing, the two knobs already in the tree are the per-employee switch pattern
+(`card_profile_qr`) and `readableProfileGate`, which would put these four routes behind the profile's own
+password without touching anything else.
 
 **Attendance confirmation.** A scan is a read. `resolveScanAction` resolves the credential and returns
 an employee view without writing attendance; the centred dialog then posts the original payload and

@@ -571,6 +571,58 @@ widths) and measures its contrast, but no suite clicks a populated cell to open 
 the popover's contents are checked in the matrix and the markup, not in a browser. Contrast for the
 new screen is measured, not assumed.
 
+### Owner-requested pass — the public page hands out its own QR and card · done
+
+The owner asked for a downloads section on each employee's public profile, "so the User and Admin
+Will be Able to Download the QR … Without Requiring the Admin to Login", and answered three design
+questions on 2026-11-17: the file is the **live attendance credential** (not a profile-link code),
+**everyone** holding the address may take it (no new opt-in switch, no password requirement beyond the
+page's own gate), and the card is the **same CR80 sheet the admin prints**, drawn from the approved
+fields only.
+
+- `src/server/public-downloads.ts` is the whole idea in one file: it resolves the person from the
+  address in the path (`publicDownloadsBySlug` / `publicDownloadsByToken`, both wrapping the same
+  projections the pages use, never `getEmployee()`), reports the credential's **state** to the page
+  (`publicDownloadState` — the payload has no route into a component's props), and builds the two
+  responses (`publicQrResponse` PNG/SVG, `publicCardResponse` PDF from a `PublicProfileView`-sourced
+  `CardDocument`).
+- Four route handlers beside the two entrances: `/employee/[slug]/qr`, `/employee/[slug]/card`,
+  `/p/[token]/qr`, `/p/[token]/card`. Each answers the page's own rules — moved, locked, unpublished
+  or credential-less visitors get a 307 back to the sentence that explains it and no bytes — serves
+  `Cache-Control: no-store` so a revoke is immediate, and writes one `public.qr_downloaded` /
+  `public.card_downloaded` process line carrying an employee id only.
+- `src/components/public/profile-downloads.tsx`, rendered by `PublicProfileCard` on both entrances:
+  QR (PNG), QR (SVG), Profile card (PDF). It says out right that the file is a live credential, hides
+  the card button when no name or code is approved, and disappears entirely when no credential is
+  live. The admin panel, `/api/employees/[id]/qr` and the admin card export are unchanged.
+- **No schema change.** Nothing was added to a table, so no migration and no `db:backup` was needed.
+
+**Tested.** `scripts/_qa_public_downloads.mts` (new, 36 checks, in the regression list) runs against
+the built server on a probe employee it creates and deletes, so no real person's printed card was
+rotated: it proves the served PNG is **byte-identical** to what the encoder makes from the credential
+row (and that a different payload would not have matched), the SVG is modules rather than the token in
+text, the card is a real `%PDF-`, both entrances serve the same bytes, `no-store` holds, the page
+offers the section while leaking no payload and no token, revoke stops all four routes with a redirect
+and pulls the buttons off the page, reissue serves a different secret that the scanner refuses the old
+one for, and unpublishing or a mistyped address serves nothing. `_qa_db_integrity` afterwards counted
+0 rows in `employee_slugs`, `employee_public_profiles`, `qr_credentials` and `share_tokens` for the
+probe. `typecheck` and `lint` are silent; `next build` lists the four handlers as dynamic; the full
+chain is **19 suites, 19 passed** (`_qa_public_downloads` 39 s in-chain). In a browser, a downloaded
+PNG from `/employee/<slug>/qr` was decoded and posted to the real scan endpoint, which resolved the
+employee and wrote the check-in — the file is accepted by the same path a card is.
+
+**What this costs, said plainly.** A forwarded profile link is now a forwarded check-in code: anyone
+holding it can record attendance for that person, with no liveness and no visitor identity. Containment
+is regeneration, which is per person rather than per leak — the employee's own printed card dies with
+the leaked copy and gets reprinted from the same page. `docs/security-guidelines.md` §1, §5 and §6 and
+the "Public sharing rules" in `AGENTS.md` were rewritten to match, because the old sentence — the
+credential renders "only into the admin's own page" — stopped being true.
+
+**Not proven.** No rate limit, no per-download identity and no alert on these routes: the process log
+is the only record a file went out. The public card prints `—` for Joined, which has no public field
+to come from; if the owner wants that row filled, it needs a slot in the visibility map, which is a
+schema-and-UI change rather than this one.
+
 ### Phase 5 — not planned
 
 Object storage for photographs, deployment performed rather than prepared, log retention. Nothing

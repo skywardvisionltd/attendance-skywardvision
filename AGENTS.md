@@ -90,7 +90,12 @@ be cached. Synchronous IO such as `new Date()` during prerender fails the build 
 ## Public sharing rules
 
 - Raw share tokens, QR credential secrets and passwords never appear in chat, logs or client
-  payloads. Only the server renders an address, and only into the admin's own page.
+  payloads. Only the server renders an address, and only into the admin's own page. The one exception
+  the owner authorised on 2026-11-17: a published profile's own pages hand out its live attendance QR
+  and printable card (`/employee/[slug]/qr`, `/employee/[slug]/card` and the `/p/[token]` pair, all
+  built by `src/server/public-downloads.ts`). Those routes draw the bytes server-side and return a file
+  only — the payload still never enters HTML, a client component's props, a link or a log line, and the
+  employee id is never an input. Read `docs/security-guidelines.md` §1 and §6 before changing them.
 - A public page renders only what `src/server/public-profile.ts` hands it. Never read `employees`
   from a public route.
 - Attendance QR credentials and public profile tokens stay independent: different tables, different

@@ -73,9 +73,12 @@
     │   ├── p/[token]/
     │   │   ├── page.tsx                     the unlisted profile
     │   │   ├── attendance/page.tsx          approved aggregate summary
-    │   │   └── attendance/export/route.ts   that summary as a PDF
+    │   │   ├── attendance/export/route.ts   that summary as a PDF
+    │   │   ├── qr/route.ts                  the live credential as PNG/SVG, no login needed
+    │   │   └── card/route.ts                the same CR80 card as a PDF, approved fields only
     │   ├── employee/[slug]/                 the same person at their readable address: page.tsx,
-    │   │                                    attendance/ and that summary's export route
+    │   │                                    attendance/ and that summary's export route, plus the
+    │   │                                    qr/ and card/ downloads beside them
     │   ├── directory/[token]/page.tsx       the public directory
     │   └── dashboard/
     │       ├── layout.tsx    AuthenticatedShell: requireAdmin + DashboardShell
@@ -128,7 +131,9 @@
     │   │                     monthly-record-period-picker (month and year, the month the company is in)
     │   ├── department/       department-actions (create form + row menu, including the delete)
     │   ├── public/           public-shell (header with the Admin dashboard button, print chrome,
-    │   │                     ShareUnavailable) · share-gate-form (password gate)
+    │   │                     ShareUnavailable) · share-gate-form (password gate) ·
+    │   │                     public-profile-card · attendance-summary-view · profile-downloads
+    │   │                     (the QR / card buttons, given the credential's state and never its payload)
     │   ├── public-profile/   public-profile-section · profile-forms · profile-actions ·
     │   │                     profile-address-form (edit the /employee/<slug> half) ·
     │   │                     share-link-panel

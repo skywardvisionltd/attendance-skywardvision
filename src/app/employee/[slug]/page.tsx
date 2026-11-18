@@ -6,6 +6,7 @@ import { PublicProfileCard } from "@/components/public/public-profile-card";
 import { ShareGateForm } from "@/components/public/share-gate-form";
 import { employeePath } from "@/lib/public-url";
 import { getSettings } from "@/server/queries";
+import { publicDownloadState } from "@/server/public-downloads";
 import { readPublicProfileBySlug } from "@/server/public-profile";
 
 export const metadata: Metadata = {
@@ -53,12 +54,16 @@ export default async function EmployeeProfilePage(props: {
     );
   }
 
-  const settings = await getSettings();
+  const [settings, credentialState] = await Promise.all([
+    getSettings(),
+    publicDownloadState(resolved.profile.employeeId),
+  ]);
 
   return (
     <PublicShell>
       <PublicProfileCard
         baseHref={employeePath(slug)}
+        credentialState={credentialState}
         profile={resolved.profile}
         timeZone={settings.timezone}
       />

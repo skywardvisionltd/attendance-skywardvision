@@ -5,21 +5,26 @@ import { Badge } from "@/components/ui/badge";
 import { ButtonLink } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatDay } from "@/lib/time";
+import { ProfileDownloads } from "@/components/public/profile-downloads";
+import type { PublicCredentialState } from "@/server/public-downloads";
 import type { PublicProfileView } from "@/server/public-profile";
 
 /**
  * The whole approved profile, rendered the same way for a private share token and a readable
  * `/employee/<slug>` address. Only `PublicProfileView` fields exist here — there is no free-text
- * section and no contact detail the admin did not explicitly approve.
+ * section and no contact detail the admin did not explicitly approve — plus the downloads section,
+ * which is told the credential's state and never the token behind it.
  */
 export function PublicProfileCard({
   profile,
   baseHref,
+  credentialState,
   timeZone,
 }: {
   profile: PublicProfileView;
-  /** Same-origin prefix for the summary links: `/employee/<slug>` or `/p/<token>`. */
+  /** Same-origin prefix for the summary and download links: `/employee/<slug>` or `/p/<token>`. */
   baseHref: string;
+  credentialState: PublicCredentialState;
   timeZone: string;
 }) {
   const hasIdentity = Boolean(
@@ -131,6 +136,8 @@ export function PublicProfileCard({
           </div>
         </Card>
       ) : null}
+
+      <ProfileDownloads baseHref={baseHref} profile={profile} state={credentialState} />
 
       <p className="px-1 text-xs text-ink-faint">
         Profile updated {formatDay(profile.updatedAt, timeZone)} · Information shared by the portal
