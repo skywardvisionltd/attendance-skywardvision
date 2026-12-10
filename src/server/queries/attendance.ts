@@ -2,7 +2,6 @@ import "server-only";
 import {
   and,
   asc,
-  count,
   desc,
   eq,
   gte,
@@ -16,6 +15,7 @@ import {
 } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { containsPattern } from "@/lib/like";
+import { isUuid } from "@/lib/search-params";
 import { UNTITLED_DEPARTMENT } from "@/lib/department-label";
 import { type AttendanceSource } from "@/lib/attendance-source";
 import {
@@ -206,14 +206,18 @@ export type AttendanceSessionFilters = {
 function sessionConditions(filters: AttendanceSessionFilters) {
   const conditions: SQLWrapper[] = [];
 
-  if (filters.employeeId) conditions.push(eq(employees.id, filters.employeeId));
+  // A hand-edited uuid in a query string would make Postgres throw instead of returning nothing,
+  // so unrecognisable ids are dropped and the page reads as "no filter".
+  if (filters.employeeId && isUuid(filters.employeeId)) {
+    conditions.push(eq(employees.id, filters.employeeId));
+  }
 
   if (filters.departmentId) {
-    conditions.push(
-      filters.departmentId === "none"
-        ? isNull(employees.departmentId)
-        : eq(employees.departmentId, filters.departmentId),
-    );
+    if (filters.departmentId === "none") {
+      conditions.push(isNull(employees.departmentId));
+    } else if (isUuid(filters.departmentId)) {
+      conditions.push(eq(employees.departmentId, filters.departmentId));
+    }
   }
 
   const search = filters.search?.trim();
@@ -404,7 +408,8 @@ export async function getDailySummary(
 
   const [row] = await getDb()
     .select({
-      checkedIn: count().as("checked_in"),
+      // `::int` because Postgres `count()` is int8, which the HTTP driver hands back as a string.
+      checkedIn: sql<number>`count(*)::int`.as("checked_in"),
       checkedOut: sql<number>`count(*) filter (where ${attendanceSessions.status} = 'complete')::int`.as(
         "checked_out",
       ),
@@ -426,7 +431,7 @@ export async function getDailySummary(
 
   const identityFilters = sessionConditions(filters);
   const [rosterRow] = await getDb()
-    .select({ total: count().as("total") })
+    .select({ total: sql<number>`count(*)::int`.as("total") })
     .from(employees)
     .where(identityFilters.length > 0 ? and(...identityFilters) : undefined);
 

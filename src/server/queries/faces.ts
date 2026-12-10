@@ -20,6 +20,7 @@ import {
   employees,
 } from "@/db/schema";
 import { containsPattern } from "@/lib/like";
+import { isUuid } from "@/lib/search-params";
 
 /**
  * Reads for the Faces screen. The row an administrator sees is one per *employee*, not one per
@@ -139,11 +140,12 @@ function conditionsFor(query: FaceRegistrationQuery): SQLWrapper[] {
   }
 
   if (query.department && query.department !== "all") {
-    conditions.push(
-      query.department === "none"
-        ? isNull(employees.departmentId)
-        : eq(employees.departmentId, query.department),
-    );
+    // A non-uuid filter value would make Postgres throw; an unrecognisable department is no filter.
+    if (query.department === "none") {
+      conditions.push(isNull(employees.departmentId));
+    } else if (isUuid(query.department)) {
+      conditions.push(eq(employees.departmentId, query.department));
+    }
   }
 
   if (query.employeeStatus && query.employeeStatus !== "all") {

@@ -485,6 +485,7 @@ function EmployeeStep({
 }) {
   const [term, setTerm] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
+  const [searchExpired, setSearchExpired] = useState(false);
   const [searching, setSearching] = useState(false);
   const timer = useRef<number | null>(null);
   const sequence = useRef(0);
@@ -512,8 +513,19 @@ function EmployeeStep({
     timer.current = window.setTimeout(async () => {
       try {
         const response = await fetch(`/api/employees/search?q=${encodeURIComponent(query)}`);
+        // An expired admin session is bounced to /login; say so instead of claiming nobody matches.
+        if (response.redirected) {
+          if (mine === sequence.current) {
+            setHits([]);
+            setSearchExpired(true);
+          }
+          return;
+        }
         const body = (await response.json()) as { results?: Hit[] };
-        if (mine === sequence.current) setHits(body.results ?? []);
+        if (mine === sequence.current) {
+          setHits(body.results ?? []);
+          setSearchExpired(false);
+        }
       } catch {
         if (mine === sequence.current) setHits([]);
       } finally {
@@ -551,7 +563,9 @@ function EmployeeStep({
       {!searching && term.trim().length >= 2 && hits.length === 0 ? (
         <p className="flex items-start gap-2 text-xs text-ink-soft">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-caution" aria-hidden />
-          No employee matches “{term.trim()}”.
+          {searchExpired
+            ? "Your session has expired. Sign in again to search the roster."
+            : `No employee matches “${term.trim()}”.`}
         </p>
       ) : null}
 

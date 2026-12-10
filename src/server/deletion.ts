@@ -2,6 +2,7 @@ import "server-only";
 import { eq, sql } from "drizzle-orm";
 import { executeRows, getDb, runInTransaction, type SqlStatement } from "@/db/client";
 import { employeePublicProfiles, employees } from "@/db/schema";
+import { DEFAULT_TIMEZONE, rangeBounds } from "@/lib/time";
 
 /**
  * The only place in the application that destroys rows. Everything here is reached from an action
@@ -212,6 +213,14 @@ export async function deleteAttendanceBetween(
 ): Promise<number> {
   const before = await countAttendanceBetween(fromDay, toDay);
 
+  // `occurred_at` is a UTC instant while `work_date` is a company-calendar day, so the timestamp
+  // predicate must use the same company-day window the sessions are bucketed by — a bare
+  // `$1::date` compares in UTC and would destroy (or spare) hours of events at each boundary.
+  const [setting] = await executeRows<{ timezone: string }>(
+    sql`SELECT timezone FROM company_settings WHERE id = 1`,
+  );
+  const bounds = rangeBounds(setting?.timezone ?? DEFAULT_TIMEZONE, fromDay, toDay);
+
   await runInTransaction([
     {
       text: `DELETE FROM attendance_events
@@ -221,8 +230,8 @@ export async function deleteAttendanceBetween(
     },
     {
       text: `DELETE FROM attendance_events
-             WHERE occurred_at >= $1::date AND occurred_at < ($2::date + INTERVAL '1 day')`,
-      params: [fromDay, toDay],
+             WHERE occurred_at >= $1 AND occurred_at < $2`,
+      params: [bounds.start.toISOString(), bounds.end.toISOString()],
     },
     {
       text: "DELETE FROM attendance_sessions WHERE work_date >= $1 AND work_date <= $2",

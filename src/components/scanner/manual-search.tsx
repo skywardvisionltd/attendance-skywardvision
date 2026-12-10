@@ -59,6 +59,14 @@ export function ManualSearch({ mode }: { mode: ScanMode }) {
     timer.current = window.setTimeout(async () => {
       try {
         const response = await fetch(`/api/employees/search?q=${encodeURIComponent(query)}`);
+        if (mine !== sequence.current) return;
+        // An expired admin session is bounced to /login by the route's `requireAdmin`. Say that,
+        // instead of telling a scanner operator the roster has nobody by that name.
+        if (response.redirected) {
+          setHits([]);
+          setNotice({ ok: false, message: "Your session has expired. Sign in again to search the roster." });
+          return;
+        }
         const body = (await response.json()) as { results?: Hit[] };
         if (mine !== sequence.current) return;
         setHits(body.results ?? []);

@@ -9,6 +9,7 @@ import {
   employees,
 } from "@/db/schema";
 import { containsPattern } from "@/lib/like";
+import { isUuid } from "@/lib/search-params";
 import { hashPassword } from "@/lib/password";
 import { directoryUrl, employeePath, publicBaseUrl } from "@/lib/public-url";
 import { hasShareAccess, shareEpoch, shareRef } from "@/lib/share-access";
@@ -296,9 +297,13 @@ export async function listDirectoryEntries(
   }
 
   if (filters.departmentId) {
-    conditions.push(
-      filters.departmentId === "none" ? sql`${employees.departmentId} is null` : eq(employees.departmentId, filters.departmentId),
-    );
+    // A hand-typed `department=` that is not a uuid would make Postgres throw on a public page;
+    // an unrecognisable value is simply no filter.
+    if (filters.departmentId === "none") {
+      conditions.push(sql`${employees.departmentId} is null`);
+    } else if (isUuid(filters.departmentId)) {
+      conditions.push(eq(employees.departmentId, filters.departmentId));
+    }
   }
 
   const rows = await getDb()

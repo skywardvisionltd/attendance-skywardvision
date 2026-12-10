@@ -1,6 +1,6 @@
 import "server-only";
 import { and, eq, isNull } from "drizzle-orm";
-import { getDb } from "@/db/client";
+import { getDb, runInTransaction, type SqlStatement } from "@/db/client";
 import { employeeSlugs, employees } from "@/db/schema";
 
 const MAX_SLUG_LENGTH = 60;
@@ -116,8 +116,9 @@ export async function ensureEmployeeSlug(employeeId: string, fullName?: string):
  * unchanged name is a no-op.
  *
  * Order matters: `employee_slugs_one_active_per_employee` allows only one unretired row, so the old
- * address has to be retired before the new one can be inserted. If no insert ever succeeds the old
- * row is restored rather than leaving the person with no address at all.
+ * address has to be retired before the new one can be inserted. Both statements run as one
+ * transaction, so a failure — or a crash — between them rolls the retirement back instead of
+ * leaving the person with no address at all.
  */
 export async function rotateEmployeeSlug(employeeId: string, fullName: string): Promise<string> {
   const current = await activeEmployeeSlug(employeeId);
@@ -130,19 +131,18 @@ export async function rotateEmployeeSlug(employeeId: string, fullName: string): 
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const slug = await availableSlug(desired);
 
-    await getDb()
-      .update(employeeSlugs)
-      .set({ retiredAt: new Date() })
-      .where(and(eq(employeeSlugs.employeeId, employeeId), isNull(employeeSlugs.retiredAt)));
-
     try {
-      await getDb().insert(employeeSlugs).values({ slug, employeeId });
+      await runInTransaction([
+        {
+          text: "UPDATE employee_slugs SET retired_at = now() WHERE employee_id = $1 AND retired_at IS NULL",
+          params: [employeeId],
+        },
+        { text: "INSERT INTO employee_slugs (slug, employee_id) VALUES ($1, $2)", params: [slug, employeeId] },
+      ]);
       return slug;
     } catch (error) {
-      if (!isSlugConflict(error)) {
-        await restoreSlug(current);
-        throw error;
-      }
+      // The transaction rolled back, so the old address is still live under every outcome here.
+      if (!isSlugConflict(error)) throw error;
       // The candidate was claimed between the check and the insert, or another writer assigned
       // this employee an address while the old row was being retired.
       const raced = await activeEmployeeSlug(employeeId);
@@ -150,16 +150,7 @@ export async function rotateEmployeeSlug(employeeId: string, fullName: string): 
     }
   }
 
-  await restoreSlug(current);
   throw new Error("Could not assign a unique employee address.");
-}
-
-/** Puts an address back into service after a rotation could not be completed. */
-async function restoreSlug(slug: string): Promise<void> {
-  await getDb()
-    .update(employeeSlugs)
-    .set({ retiredAt: null })
-    .where(eq(employeeSlugs.slug, slug));
 }
 
 export type SlugEditResult =
@@ -206,20 +197,21 @@ export async function setEmployeeSlug(
   }
 
   // One unretired row per employee is enforced by `employee_slugs_one_active_per_employee`, so the
-  // old address has to be retired before the new one can be inserted. If the insert fails, the old
-  // row goes back into service rather than leaving the person with no address at all.
+  // old address has to be retired before the new one can be inserted. Both statements run as one
+  // transaction: a failed insert rolls the retirement back instead of needing a compensation step.
+  const statements: SqlStatement[] = [];
   if (current) {
-    await getDb()
-      .update(employeeSlugs)
-      .set({ retiredAt: new Date() })
-      .where(and(eq(employeeSlugs.employeeId, employeeId), isNull(employeeSlugs.retiredAt)));
+    statements.push({
+      text: "UPDATE employee_slugs SET retired_at = now() WHERE employee_id = $1 AND retired_at IS NULL",
+      params: [employeeId],
+    });
   }
+  statements.push({ text: "INSERT INTO employee_slugs (slug, employee_id) VALUES ($1, $2)", params: [slug, employeeId] });
 
   try {
-    await getDb().insert(employeeSlugs).values({ slug, employeeId });
+    await runInTransaction(statements);
     return { ok: true, slug, changed: true };
   } catch (error) {
-    if (current) await restoreSlug(current);
     if (isSlugConflict(error)) {
       return {
         ok: false,

@@ -97,7 +97,7 @@ export function PublicProfileCard({
                 <Mail className="size-4 shrink-0 text-cyan" aria-hidden />
                 <a
                   className="min-w-0 truncate text-sm font-medium text-cyan-deep transition-colors hover:text-cyan-press hover:underline"
-                  href={`mailto:${encodeURIComponent(profile.email)}`}
+                  href={`mailto:${profile.email}`}
                 >
                   {profile.email}
                 </a>

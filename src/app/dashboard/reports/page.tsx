@@ -79,8 +79,9 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
   } = dataset;
 
   const requestedView = readParam(raw, "view");
+  const reportsPageCount = Math.max(1, Math.ceil(byEmployee.length / ROWS_PER_PAGE));
   const view: ReportsView = isReportsView(requestedView) ? requestedView : "summary";
-  const page = readIntParam(raw, "page", 1);
+  const page = Math.min(Math.max(1, readIntParam(raw, "page", 1)), reportsPageCount);
 
   // The delete below clears the window for the whole company, so the dialog quotes the company-wide
   // count instead of the filtered rows this screen happens to be showing.
@@ -457,7 +458,7 @@ async function ReportsArea({ raw }: { raw: RawParams }) {
                   basePath={BASE}
                   itemLabel="employees"
                   page={page}
-                  pageCount={Math.ceil(byEmployee.length / ROWS_PER_PAGE)}
+                  pageCount={reportsPageCount}
                   params={params}
                   pageSize={ROWS_PER_PAGE}
                   total={byEmployee.length}

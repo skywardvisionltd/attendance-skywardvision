@@ -25,7 +25,7 @@ import { getQrCredentialView } from "@/server/qr";
 import { peekProfileAdminView } from "@/server/profiles";
 import { activeEmployeeSlug } from "@/server/slugs";
 import { employeeUrl, publicBaseUrl } from "@/lib/public-url";
-import { readParam, type RawParams } from "@/lib/search-params";
+import { isUuid, readParam, type RawParams } from "@/lib/search-params";
 
 export const metadata = { title: "Employee profile — Skyward Vision" };
 export const instant = false;
@@ -38,6 +38,9 @@ export default async function EmployeeDetailPage(props: {
 }) {
   const [{ id }, raw] = await Promise.all([props.params, props.searchParams]);
   await requireAdmin();
+
+  // A malformed uuid would make Postgres throw; answer 404 like the export routes do.
+  if (!isUuid(id)) notFound();
 
   const employee = await getEmployee(id);
   if (!employee) notFound();

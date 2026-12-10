@@ -14,6 +14,7 @@ import { PageContainer, PageHeader } from "@/components/ui/page";
 import { hrefWith } from "@/components/ui/pagination";
 import { readParam, toLinkParams, type RawParams } from "@/lib/search-params";
 import { monthOfCalendarDay, monthRecordLabel, shiftMonth } from "@/lib/monthly-attendance-record";
+import { plural } from "@/lib/plural";
 import { requireAdmin } from "@/lib/auth";
 import { loadMonthlyRecord } from "@/server/reports/monthly-record";
 import "./monthly-record-print.css";
@@ -102,7 +103,7 @@ async function MonthlyRecordArea({ raw }: { raw: RawParams }) {
       </div>
 
       <p className="text-sm text-ink-soft no-print">
-        {matrix.monthLabel} {matrix.year} · {matrix.rows.length} employee on the roster ·{" "}
+        {matrix.monthLabel} {matrix.year} · {plural(matrix.rows.length, "employee")} on the roster ·{" "}
         {populated} attendance {populated === 1 ? "day" : "days"} recorded · times shown in{" "}
         {timezone}.
       </p>

@@ -98,16 +98,22 @@ function inspectFiles(): FaceModelFile[] {
 let starting: Promise<FaceSessions> | null = null;
 let loaded: FaceSessions | null = null;
 let failure: FaceRuntimeError | null = null;
+let failureAt = 0;
+/** How soon after a failed attempt the next caller may retry the load. The status page keeps
+ * reporting the last failure meanwhile, but a model placed on disk afterwards does not need a
+ * process restart to become reachable. */
+const FAILURE_RETRY_MS = 60_000;
 /** Progress observed while `starting` is still in flight, for the status report. */
 let phase: Exclude<FaceRuntimeState, "checking" | "package-missing" | "models-missing" | "failed"> =
   "loading";
 
 export function faceSessions(): Promise<FaceSessions> {
   if (loaded) return Promise.resolve(loaded);
-  if (failure) return Promise.reject(failure);
+  if (failure && Date.now() - failureAt < FAILURE_RETRY_MS) return Promise.reject(failure);
   starting ??= load().then(
     (sessions) => {
       loaded = sessions;
+      failure = null;
       return sessions;
     },
     (error: unknown) => {
@@ -115,7 +121,11 @@ export function faceSessions(): Promise<FaceSessions> {
         error instanceof FaceRuntimeError
           ? error
           : new FaceRuntimeError("failed", error instanceof Error ? error.message : String(error));
+      failureAt = Date.now();
       logWarn("face.runtime_failed", { state: failure.state, detail: failure.detail });
+      // Forget the failed attempt itself so a later call can retry once the window passes; the
+      // error stays on `failure` for the status report until then.
+      starting = null;
       throw failure;
     },
   );
@@ -127,6 +137,7 @@ export function resetFaceRuntime(): void {
   starting = null;
   loaded = null;
   failure = null;
+  failureAt = 0;
   phase = "loading";
 }
 

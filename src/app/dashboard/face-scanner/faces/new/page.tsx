@@ -33,7 +33,7 @@ export default async function FaceEnrollmentPage(props: {
           { href: "/dashboard/face-scanner/faces", label: "Faces" },
           { label: "Register" },
         ]}
-        description="Five steps, and nothing is written until the last one. The camera frames used for a registration are analysed on this device; what is stored afterwards is an encrypted numeric template, never a picture."
+        description="Five steps, and nothing is written until the last one. The camera frames used for a registration are measured on this portal&rsquo;s own server, never by an outside service; what is stored afterwards is an encrypted numeric template, never a picture."
         title="Register a face"
       />
 

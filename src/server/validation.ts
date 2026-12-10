@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readCalendarDate } from "@/lib/date-range";
 import { WEEK_DAY_KEYS } from "@/lib/week-days";
 
 const optionalText = (max: number) =>
@@ -72,13 +73,14 @@ export const employeeSchema = z.object({
     .transform((value) => (value ? value.toLowerCase() : null)),
   phone: optionalText(32),
   photoUrl: profileImageUrl,
-  // `hire_date` is a date-only column, so the value stays the picked calendar string.
+  // `hire_date` is a date-only column, so the value stays the picked calendar string. Checked as a
+  // real calendar date, not just a shape: `2026-02-31` would pass a regex and fail in Postgres.
   hireDate: z
     .string()
     .trim()
     .optional()
     .or(z.literal(""))
-    .refine((value) => !value || /^\d{4}-\d{2}-\d{2}$/.test(value), "Choose a hire date")
+    .refine((value) => !value || readCalendarDate(value) !== null, "Choose a hire date")
     .transform((value) => (value ? value : null)),
   status: z.enum(["active", "inactive"]),
 });

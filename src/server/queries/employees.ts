@@ -1,8 +1,9 @@
 import "server-only";
-import { and, asc, count, desc, eq, ilike, isNull, or, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, isNull, or, sql, type SQLWrapper } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { departments, employees } from "@/db/schema";
 import { containsPattern } from "@/lib/like";
+import { isUuid } from "@/lib/search-params";
 
 const columns = {
   id: employees.id,
@@ -57,7 +58,8 @@ export async function listRecentlyAddedEmployees(limit = 5): Promise<EmployeeRec
 }
 
 export async function countEmployees(): Promise<number> {
-  const [row] = await getDb().select({ value: count() }).from(employees);
+  // `::int` because Postgres `count()` is int8, which the HTTP driver hands back as a string.
+  const [row] = await getDb().select({ value: sql<number>`count(*)::int` }).from(employees);
   return row?.value ?? 0;
 }
 
@@ -130,11 +132,13 @@ function conditionsFor(query: EmployeeQuery): SQLWrapper[] {
   }
 
   if (query.department && query.department !== "all") {
-    conditions.push(
-      query.department === "none"
-        ? isNull(employees.departmentId)
-        : eq(employees.departmentId, query.department),
-    );
+    // A hand-edited filter value that is not a uuid makes Postgres throw, not return nothing; the
+    // filter is dropped instead, so a bad URL reads as "no filter", never as a 500.
+    if (query.department === "none") {
+      conditions.push(isNull(employees.departmentId));
+    } else if (isUuid(query.department)) {
+      conditions.push(eq(employees.departmentId, query.department));
+    }
   }
 
   return conditions;
@@ -149,8 +153,9 @@ export async function queryEmployees(query: EmployeeQuery): Promise<EmployeeList
   // Secondary key keeps pagination stable when the sorted column repeats.
   const tieBreak = asc(employees.employeeCode);
 
+  // `::int` because Postgres `count()` is int8, which the HTTP driver hands back as a string.
   const matched = await getDb()
-    .select({ value: count() })
+    .select({ value: sql<number>`count(*)::int` })
     .from(employees)
     .leftJoin(departments, eq(departments.id, employees.departmentId))
     .where(where.length > 0 ? and(...where) : undefined);

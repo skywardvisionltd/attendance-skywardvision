@@ -6,6 +6,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { ButtonLink } from "@/components/ui/button";
 import { PageContainer } from "@/components/ui/page";
 import { requireAdmin } from "@/lib/auth";
+import { isUuid } from "@/lib/search-params";
 import { formatInstant } from "@/lib/time";
 import { getEmployee, getSettings } from "@/server/queries";
 import { peekProfileAdminView } from "@/server/profiles";
@@ -25,6 +26,9 @@ export default async function EmployeeQrCardPage(props: {
   await requireAdmin();
 
   const { id } = await props.params;
+  // A malformed uuid would make Postgres throw; answer 404 like the card-export route does.
+  if (!isUuid(id)) notFound();
+
   const employee = await getEmployee(id);
   if (!employee) notFound();
 

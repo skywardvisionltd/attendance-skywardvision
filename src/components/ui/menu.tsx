@@ -30,12 +30,23 @@ export function ActionMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [rect, setRect] = useState<DOMRect | null>(null);
+  const [panelHeight, setPanelHeight] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     if (open && triggerRef.current) setRect(triggerRef.current.getBoundingClientRect());
   }, [open]);
+
+  // The panel is taller than the trigger's remaining margin near the viewport bottom, so the
+  // clamp uses its measured height; the layout-effect re-render lands before paint, so the
+  // first (unclamped) position is never shown.
+  useLayoutEffect(() => {
+    if (open && panelRef.current) {
+      const height = panelRef.current.offsetHeight;
+      setPanelHeight((prev) => (prev === height ? prev : height));
+    }
+  }, [open, items]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,7 +79,9 @@ export function ActionMenu({
   }, [open]);
 
   const panelWidth = 220;
-  const top = rect ? Math.min(rect.bottom + 6, window.innerHeight - 12) : 0;
+  const top = rect
+    ? Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - panelHeight - 12))
+    : 0;
   const left = rect ? Math.max(8, Math.min(rect.right - panelWidth, window.innerWidth - panelWidth - 8)) : 0;
 
   return (

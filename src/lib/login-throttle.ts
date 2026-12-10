@@ -3,6 +3,13 @@ const MAX_FAILURES = 5;
 const BLOCK_MS = 5 * 60_000;
 const PRUNE_AT = 500;
 
+/**
+ * Ceiling for the account-wide counter, which is deliberately looser than the per-address one: a
+ * client can forge its own address header on a direct connection, so the address pair alone is
+ * rotatable. A run that cycles addresses still hits this before it reaches the password hash.
+ */
+export const ACCOUNT_MAX_FAILURES = 25;
+
 type Attempts = {
   failures: number;
   firstFailureAt: number;
@@ -35,7 +42,7 @@ export function retryAfterMs(key: string, now = Date.now()): number {
   return 0;
 }
 
-export function recordFailedAttempt(key: string, now = Date.now()): void {
+export function recordFailedAttempt(key: string, now = Date.now(), maxFailures = MAX_FAILURES): void {
   prune(now);
 
   const previous = attempts.get(key);
@@ -45,7 +52,7 @@ export function recordFailedAttempt(key: string, now = Date.now()): void {
   attempts.set(key, {
     failures,
     firstFailureAt: carried?.firstFailureAt ?? now,
-    blockedUntil: failures >= MAX_FAILURES ? now + BLOCK_MS : 0,
+    blockedUntil: failures >= maxFailures ? now + BLOCK_MS : 0,
   });
 }
 

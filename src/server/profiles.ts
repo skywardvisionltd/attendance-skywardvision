@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { getDb } from "@/db/client";
+import { getDb, runInTransaction } from "@/db/client";
 import { departments, employeePublicProfiles, employeeSlugs, employees } from "@/db/schema";
 import { hasShareAccess, shareEpoch, shareRef } from "@/lib/share-access";
 import { employeePath, employeeUrl, profileUrl, publicBaseUrl } from "@/lib/public-url";
@@ -10,7 +10,6 @@ import {
   findLiveShareToken,
   revealShareToken,
   revealShareTokens,
-  retireShareToken,
   type RevealedShareToken,
 } from "@/server/share-tokens";
 import { hashPassword } from "@/lib/password";
@@ -254,18 +253,28 @@ export async function saveProfileVisibility(
 }
 
 /**
- * Mints a link for a profile that has none, or replaces the one it has. The old row is retired
- * first, so a rotated URL stops resolving in the same step; if the pointer update somehow fails,
- * the orphaned row is referenced by nothing and simply never resolves.
+ * Mints a link for a profile that has none, or replaces the one it has. The pointer swap and the
+ * retirement of the old row run as one transaction, so a crash between them can never leave the
+ * profile pointing at a retired link; if the token was minted but the swap never ran, the orphaned
+ * row is referenced by nothing and simply never resolves.
  */
 async function attachNewLink(row: ProfileRow): Promise<string> {
   const created = await createShareToken("profile");
-  await retireShareToken(row.activeTokenId);
 
-  await getDb()
-    .update(employeePublicProfiles)
-    .set({ activeTokenId: created.id, updatedAt: new Date() })
-    .where(eq(employeePublicProfiles.id, row.id));
+  await runInTransaction([
+    {
+      text: "UPDATE employee_public_profiles SET active_token_id = $1, updated_at = now() WHERE id = $2",
+      params: [created.id, row.id],
+    },
+    ...(row.activeTokenId
+      ? [
+          {
+            text: "UPDATE share_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL",
+            params: [row.activeTokenId],
+          },
+        ]
+      : []),
+  ]);
 
   return created.token;
 }
@@ -321,17 +330,23 @@ export async function revokeProfileLink(employeeId: string): Promise<boolean> {
   const now = new Date();
   const hadLink = row.activeTokenId !== null;
 
-  await retireShareToken(row.activeTokenId);
-  await getDb()
-    .update(employeePublicProfiles)
-    .set({
-      status: "revoked",
-      activeTokenId: null,
-      revokedAt: now,
-      unpublishedAt: null,
-      updatedAt: now,
-    })
-    .where(eq(employeePublicProfiles.id, row.id));
+  await runInTransaction([
+    {
+      text: `UPDATE employee_public_profiles
+             SET status = 'revoked', active_token_id = NULL, revoked_at = $1,
+                 unpublished_at = NULL, updated_at = $1
+             WHERE id = $2`,
+      params: [now.toISOString(), row.id],
+    },
+    ...(hadLink
+      ? [
+          {
+            text: "UPDATE share_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL",
+            params: [row.activeTokenId],
+          },
+        ]
+      : []),
+  ]);
 
   return hadLink;
 }

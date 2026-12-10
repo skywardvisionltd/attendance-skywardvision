@@ -1,5 +1,5 @@
 import "server-only";
-import { count, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { employees } from "@/db/schema";
 import { shiftCalendarDate } from "@/lib/date-range";
@@ -25,7 +25,8 @@ export type Headcount = { total: number; active: number; inactive: number };
 async function readHeadcount(): Promise<Headcount> {
   const [row] = await getDb()
     .select({
-      total: count(),
+      // `::int` because Postgres `count()` is int8, which the HTTP driver hands back as a string.
+      total: sql<number>`count(*)::int`,
       active: sql<number>`count(*) filter (where ${employees.status} = 'active')::int`,
       inactive: sql<number>`count(*) filter (where ${employees.status} = 'inactive')::int`,
     })

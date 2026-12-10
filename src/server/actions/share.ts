@@ -18,14 +18,9 @@ export async function unlockShareAction(
   formData: FormData,
 ): Promise<FormState> {
   const reference = String(formData.get("reference") ?? "");
-  const key = `share:${reference}`;
 
-  const blocked = retryAfterMs(key);
-  if (blocked > 0) {
-    logWarn("share.unlock_blocked", { link: reference.slice(0, 40) });
-    return { ok: false, message: `Too many attempts. Try again in ${formatRetryAfter(blocked)}.` };
-  }
-
+  // The key is taken from the validated reference only: a garbage string minted by a script must
+  // not be able to fill the throttle map and evict the entries that hold real blocked links.
   const parsed = shareUnlockSchema.safeParse({
     reference,
     password: String(formData.get("password") ?? ""),
@@ -33,6 +28,14 @@ export async function unlockShareAction(
 
   if (!parsed.success) {
     return { ok: false, errors: fieldErrors(parsed.error.issues) };
+  }
+
+  const key = `share:${parsed.data.reference}`;
+
+  const blocked = retryAfterMs(key);
+  if (blocked > 0) {
+    logWarn("share.unlock_blocked", { link: parsed.data.reference.slice(0, 40) });
+    return { ok: false, message: `Too many attempts. Try again in ${formatRetryAfter(blocked)}.` };
   }
 
   const share = parseShareReference(parsed.data.reference);

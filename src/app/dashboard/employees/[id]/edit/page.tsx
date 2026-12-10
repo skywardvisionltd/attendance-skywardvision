@@ -4,6 +4,7 @@ import { ButtonLink } from "@/components/ui/button";
 import { PageContainer, PageHeader } from "@/components/ui/page";
 import { calendarDateOf } from "@/lib/time";
 import { requireAdmin } from "@/lib/auth";
+import { isUuid } from "@/lib/search-params";
 import { departmentChoices, getEmployee } from "@/server/queries";
 
 export const metadata = { title: "Edit employee — Skyward Vision" };
@@ -13,6 +14,9 @@ export default async function EditEmployeePage(props: { params: Promise<{ id: st
   await requireAdmin();
 
   const { id } = await props.params;
+  // A malformed uuid would make Postgres throw; answer 404 like the sibling routes do.
+  if (!isUuid(id)) notFound();
+
   const employee = await getEmployee(id);
   if (!employee) notFound();
 
