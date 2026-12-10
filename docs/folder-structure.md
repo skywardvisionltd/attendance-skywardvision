@@ -235,8 +235,10 @@
   `npm run db:migrate`.
 - **A new visual style** → a token in `globals.css`, then a utility. Adding a hex value inside a
   component is a defect.
-- **A new nav entry** → `components/layout/nav-items.ts`; the sidebar, mobile drawer and active
-  state all read from that one list.
+- **A new nav entry** → `components/layout/nav-items.ts`; the sidebar, the phone tab bar's More
+  sheet and active state all read from that one list. An entry for one of the four everyday
+  destinations (Employees, Reports, QR scanner, Face scanner) can also be promoted to a tab by
+  adding it to `mobileTabs` in the same file.
 - **A new public-facing field** → add it to `employee_public_profiles` (or the visibility map), then
   to the DTO in `server/public-profile.ts`. Never read `employees` directly in a public page: the
   DTO is the only reason a private column cannot leak onto a share link by accident.

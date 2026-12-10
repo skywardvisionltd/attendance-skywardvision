@@ -59,6 +59,32 @@ export function isActive(pathname: string, item: NavItem) {
   return pathname === item.href || pathname.startsWith(`${item.href}/`);
 }
 
+const allNavItems = navSections.flatMap((section) => section.items);
+
+function tabItem(href: string): NavItem {
+  const item = allNavItems.find((entry) => entry.href === href);
+  if (!item) throw new Error(`Mobile tab points at a route missing from the sidebar: ${href}`);
+  return item;
+}
+
+/**
+ * The four real destinations of the phone tab bar. The scanner sits in the middle as the
+ * raised action; the fifth slot is the "More" sheet, which lists every entry in `navSections`.
+ */
+export const mobileTabs = {
+  employees: tabItem("/dashboard/employees"),
+  reports: tabItem("/dashboard/reports"),
+  scanner: tabItem("/dashboard/scanner"),
+  face: tabItem("/dashboard/face-scanner"),
+};
+
+const mobileTabHrefs = new Set(Object.values(mobileTabs).map((item) => item.href));
+
+/** True when the current page lives only in the More sheet, so that tab carries the active state. */
+export function isMoreActive(pathname: string) {
+  return allNavItems.some((item) => !mobileTabHrefs.has(item.href) && isActive(pathname, item));
+}
+
 /** Used for the header title so it always matches the section the admin is in. */
 export function navLabelFor(pathname: string) {
   for (const section of navSections) {

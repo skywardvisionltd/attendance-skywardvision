@@ -4,13 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { navSections, isActive } from "@/components/layout/nav-items";
 
-export function SidebarNav({
-  collapsed = false,
-  onNavigate,
-}: {
-  collapsed?: boolean;
-  onNavigate?: () => void;
-}) {
+export function SidebarNav({ collapsed = false }: { collapsed?: boolean }) {
   const pathname = usePathname();
 
   return (
@@ -41,7 +35,6 @@ export function SidebarNav({
                 }`}
                 href={item.href}
                 key={item.href}
-                onClick={onNavigate}
                 aria-current={active ? "page" : undefined}
                 title={collapsed ? item.label : undefined}
               >
