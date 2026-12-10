@@ -21,6 +21,8 @@
     "@neon/config": "^1.11.3",
     "@neon/env": "^1.6.15",
     "@neondatabase/serverless": "^1.0.2",
+    "@vercel/analytics": "^2.0.1",
+    "@vercel/speed-insights": "^2.1.1",
     "drizzle-orm": "^0.45.2",
     "exceljs": "^4.4.0",
     "jpeg-js": "^0.4.4",
